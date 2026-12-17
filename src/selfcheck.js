@@ -12,6 +12,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
+  const currentSid = /delivra_sid=([^;]+)/.exec(cookie)?.[1] || '';
   const started = Date.now();
   const checks = [];
   const trash = {
@@ -40,7 +41,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
     await q.run("DELETE FROM templates WHERE name LIKE 'Selfcheck%'");
     await q.run("DELETE FROM sessions WHERE username LIKE 'selfcheck%'");
     await q.run("DELETE FROM users WHERE username LIKE 'selfcheck%'");
-    if (leftover) await q.run('DELETE FROM sessions WHERE id = ?', leftover);
+    if (leftover && leftover !== currentSid) await q.run('DELETE FROM sessions WHERE id = ?', leftover);
   };
   const emailTag = `selfcheck-${Date.now().toString(36)}@example.test`;
   await sweep();
