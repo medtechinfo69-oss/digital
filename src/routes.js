@@ -123,6 +123,17 @@ async function timeseries(minutes = 30) {
   return buckets;
 }
 
+/* Résumé d'exploitation exposé par /api/health (aucun secret). */
+export function opsSummary() {
+  return {
+    planificateur: process.env.CRON_SECRET ? 'cron_secret' : 'session_admin',
+    conservation_jours: Math.max(Number(process.env.RETENTION_DAYS) || 180, 7),
+    base: process.env.DATABASE_URL ? 'postgresql' : 'sqlite',
+    schema: process.env.DB_SCHEMA || 'public',
+    plateforme: process.env.VERCEL ? 'vercel' : 'node',
+  };
+}
+
 export async function overview() {
   const email = await channelKpis('email');
   const sms = await channelKpis('sms');
@@ -385,7 +396,9 @@ async function importCsv(text) {
 export async function api(req, res, route, params, session = null) {
   const method = req.method;
 
-  if (route === '/api/health') return json(res, 200, { ok: true, transport: transport.mode, storage: storageInfo(), ts: now() });
+  if (route === '/api/health') return json(res, 200, {
+    ok: true, transport: transport.mode, storage: storageInfo(), ops: opsSummary(), ts: now(),
+  });
 
   if (route === '/api/account') {
     const account = session ? await q.get('SELECT id, username, role, created_at, last_login FROM users WHERE username = ?', session.user) : null;

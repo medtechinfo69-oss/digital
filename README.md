@@ -23,7 +23,7 @@ Tous les menus sont opérationnels : campagnes, modèles, expéditeurs, contacts
 
 ```bash
 BASE_URL=https://delivra-mu.vercel.app CRON_SECRET=… node scripts/selfcheck.mjs
-# ou : HTTP GET /api/selfcheck?key=<CRON_SECRET>
+# ou : GET /api/selfcheck/<CRON_SECRET>  (ou /api/selfcheck?key=…, ou session admin)
 ```
 
 Le diagnostic rejoue le parcours complet de chaque menu **sur la base réelle** (création, envoi,

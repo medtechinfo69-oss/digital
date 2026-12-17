@@ -253,10 +253,12 @@ function internalCall(method, path, { body = null, cookie = '' } = {}) {
 let selfCheckRunning = false;
 
 async function handleSelfCheckRoute(req, res, pathname, url) {
-  if (pathname !== '/api/selfcheck' || !['GET', 'POST'].includes(req.method)) return null;
+  if (!(pathname === '/api/selfcheck' || pathname.startsWith('/api/selfcheck/')) || !['GET', 'POST'].includes(req.method)) return null;
+  // jeton accepté en chemin (/api/selfcheck/<jeton>), en en-tête ou en paramètre
+  const pathToken = pathname.startsWith('/api/selfcheck/') ? decodeURIComponent(pathname.slice('/api/selfcheck/'.length)) : '';
   const secret = String(process.env.CRON_SECRET || '');
   const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  const provided = bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
+  const provided = pathToken || bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
   let cookie = '';
   let temporarySid = null;
 
@@ -275,6 +277,13 @@ async function handleSelfCheckRoute(req, res, pathname, url) {
   selfCheckRunning = true;
   try {
     const report = await runSelfCheck(internalCall, { cookie, secret });
+    if (url.searchParams.get('summary') === '1') {
+      return json(res, 200, {
+        ok: report.ok, passed: report.passed, failed: report.failed, menus: report.menus,
+        ms: report.ms, storage: report.storage, config: report.config, ts: report.ts,
+        failures: (report.checks || []).filter((c) => !c.ok).map((c) => `${c.menu} · ${c.label} : ${c.detail}`),
+      });
+    }
     return json(res, 200, report);
   } catch (err) {
     console.error('[selfcheck]', err);
