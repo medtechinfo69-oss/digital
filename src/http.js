@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 
 import { catchUp, runningCampaigns } from './engine.js';
-import { q } from './db.js';
+import { q, setSetting } from './db.js';
 import { runSelfCheck } from './selfcheck.js';
 import {
   AUTH_ENABLED, closeSession, checkCredentials, clearLoginFailures, currentSession,
@@ -277,6 +277,11 @@ async function handleSelfCheckRoute(req, res, pathname, url) {
   selfCheckRunning = true;
   try {
     const report = await runSelfCheck(internalCall, { cookie, secret });
+    // trace d'exploitation : dernier diagnostic consultable dans l'onglet Compte
+    await setSetting('selfcheck.last', {
+      ok: report.ok, passed: report.passed, failed: report.failed, menus: report.menus,
+      ms: report.ms, ts: report.ts, failures: (report.checks || []).filter((c) => !c.ok).map((c) => `${c.menu} · ${c.label}`),
+    }).catch(() => {});
     if (url.searchParams.get('summary') === '1') {
       return json(res, 200, {
         ok: report.ok, passed: report.passed, failed: report.failed, menus: report.menus,
@@ -287,6 +292,7 @@ async function handleSelfCheckRoute(req, res, pathname, url) {
     return json(res, 200, report);
   } catch (err) {
     console.error('[selfcheck]', err);
+    await setSetting('selfcheck.last', { ok: false, error: String(err?.message || err), ts: new Date().toISOString() }).catch(() => {});
     return json(res, 500, { ok: false, error: 'diagnostic_echoue', detail: String(err?.message || err) });
   } finally {
     selfCheckRunning = false;

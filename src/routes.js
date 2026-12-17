@@ -123,9 +123,15 @@ async function timeseries(minutes = 30) {
   return buckets;
 }
 
-/* Résumé d'exploitation exposé par /api/health (aucun secret). */
+import { createHash } from 'node:crypto';
+
+/* Résumé d'exploitation exposé par /api/health (aucun secret, seulement des empreintes). */
 export function opsSummary() {
+  const fingerprint = (value) => (value
+    ? createHash('sha256').update(String(value)).digest('hex').slice(0, 8)
+    : null);
   return {
+    empreinte_jeton: fingerprint(process.env.CRON_SECRET),
     planificateur: process.env.CRON_SECRET ? 'cron_secret' : 'session_admin',
     conservation_jours: Math.max(Number(process.env.RETENTION_DAYS) || 180, 7),
     base: process.env.DATABASE_URL ? 'postgresql' : 'sqlite',
