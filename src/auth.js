@@ -89,10 +89,20 @@ export function verifyPassword(password, stored) {
   return candidate.length === expected.length && timingSafeEqual(candidate, expected);
 }
 
-/* Crée le compte administrateur de départ (une seule fois, depuis l'environnement). */
+/* Crée le compte administrateur de départ (une seule fois, depuis l'environnement).
+   ADMIN_PASSWORD_RESET=1 force la réinitialisation du mot de passe administrateur :
+   seule procédure de secours si le mot de passe d'administration est perdu. */
 export async function ensureAdminUser() {
   const count = (await q.get('SELECT COUNT(*) AS n FROM users'))?.n || 0;
-  if (Number(count) > 0) return false;
+  if (Number(count) > 0) {
+    if (process.env.ADMIN_PASSWORD_RESET === '1') {
+      await q.run('UPDATE users SET password_hash = ? WHERE username = ?', hashPassword(ADMIN_PASSWORD), ADMIN_USER);
+      await q.run('DELETE FROM sessions WHERE username = ?', ADMIN_USER);
+      console.warn('[auth] mot de passe administrateur réinitialisé depuis ADMIN_PASSWORD (ADMIN_PASSWORD_RESET=1)');
+      return 'reset';
+    }
+    return false;
+  }
   await q.run('INSERT INTO users (username, password_hash, role, created_at) VALUES (?,?,?,?)',
     ADMIN_USER, hashPassword(ADMIN_PASSWORD), 'admin', now());
   return true;
