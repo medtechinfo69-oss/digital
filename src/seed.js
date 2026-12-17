@@ -123,7 +123,8 @@ export function seedFresh() {
     const cid = contactIds[i];
     const senderId = emailSenderIds[Math.floor(i / 60) % 3];
     const sentAt = t0 - 86400000 * 3 + i * 20000;
-    const msgToken = token();
+    // jeton déterministe : les liens de démonstration restent valides après un redémarrage
+    const msgToken = createHash('sha256').update(`delivra-seed-v1:${i}`).digest('base64url').slice(0, 12);
     // résultats simulés (déterministes pour rester cohérents avec les alertes)
     const bounce = [12, 53, 96, 131].includes(i);
     const complaint = [23, 118].includes(i);
