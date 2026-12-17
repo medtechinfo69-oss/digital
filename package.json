@@ -1,0 +1,13 @@
+{
+  "name": "delivra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Prototype localhost : campagnes e-mail/SMS, rotation d'expediteurs, recueil de consentement horodate et KPI de deliverabilite",
+  "type": "module",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "start": "node server.js",
+    "seed": "node src/seed.js --fresh",
+    "smoke": "node scripts/smoke.js"
+  }
+}
