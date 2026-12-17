@@ -237,13 +237,26 @@ async function pgDriver(connectionString) {
   pg.types.setTypeParser(20, (v) => Number(v));
   pg.types.setTypeParser(1700, (v) => Number(v));
 
+  // `sslmode` de l'URL prend le pas sur l'option `ssl` de pg : on le retire de
+  // la chaîne pour garder la main. Les poolers Supabase présentent une chaîne de
+  // certificats que Node ne peut pas valider sans l'autorité racine → chiffrement
+  // conservé, vérification désactivable (DB_SSL_VERIFY=1 pour l'exiger).
+  let conn = connectionString;
+  try {
+    const parsed = new URL(connectionString);
+    parsed.searchParams.delete('sslmode');
+    conn = parsed.toString();
+  } catch { /* chaîne mot-clé/valeur : laissée telle quelle */ }
+  const isLocal = /localhost|127\.0\.0\.1/.test(connectionString);
+  const verify = process.env.DB_SSL_VERIFY === '1';
+
   const pool = new pg.Pool({
-    connectionString,
+    connectionString: conn,
     application_name: 'delivra',
     max: 3,
-    connectionTimeoutMillis: 6000,
+    connectionTimeoutMillis: 8000,
     idleTimeoutMillis: 10000,
-    ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? false : { rejectUnauthorized: false },
+    ssl: isLocal ? false : { rejectUnauthorized: verify },
   });
   pool.on('error', (e) => console.error('[pg:pool]', e.message));
 
