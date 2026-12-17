@@ -5,7 +5,7 @@
   "description": "Prototype localhost : campagnes e-mail/SMS, rotation d'expediteurs, recueil de consentement horodate et KPI de deliverabilite",
   "type": "module",
   "engines": {
-    "node": "22.x"
+    "node": ">=22"
   },
   "scripts": {
     "start": "node server.js",
@@ -14,5 +14,8 @@
     "seed": "node src/seed.js --fresh",
     "smoke": "node scripts/smoke.js",
     "package:local": "bash scripts/package-local.sh"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }
