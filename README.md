@@ -110,6 +110,7 @@ Transport `mock` par défaut (aucun message ne part réellement) ; un seul rôle
 ## Documentation
 
 - `docs/ETUDE-FEASIBILITE.md` — faisabilité, architecture, planning, coûts, risques juridiques.
+- `docs/EXPLOITATION.md` — variables, base, sécurité, diagnostic, reste-à-faire.
 
 ---
 
