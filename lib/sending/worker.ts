@@ -1,6 +1,7 @@
 import { Worker, DelayedError, type Job } from "bullmq";
 import { prisma } from "@/lib/prisma";
 import { getRedis } from "@/lib/queue";
+import { consumeRateLimit } from "@/lib/rate-limit";
 import { isSuppressed } from "@/lib/services/suppression";
 import { sendEligibility } from "@/lib/sending/eligibility";
 import { nextLegalSmsTime, isLegalSmsTime } from "@/lib/sending/legal-window";
@@ -14,6 +15,7 @@ function render(template: string, values: Record<string, string>) { return templ
 function recipientDomain(email: string) { return email.split("@")[1]?.toLowerCase() ?? "unknown"; }
 
 async function getDomainSlot(domain: string, limit: number) {
+  if (!process.env.REDIS_URL) return consumeRateLimit(`domain-rate:${domain}`, limit, 60);
   const redis = getRedis(); const bucket = Math.floor(Date.now() / 60_000); const key = `pa:domain-rate:${domain}:${bucket}`;
   const count = await redis.incr(key); if (count === 1) await redis.expire(key, 90);
   return count <= limit;
@@ -32,7 +34,7 @@ async function trackLinks(html: string, campaignId: string, contactId: string) {
     const original = match[2];
     if (!original || original.startsWith(`${APP_URL}/api/unsubscribe`) || original.startsWith(`${APP_URL}/consent/`)) continue;
     const token = await createTrackingToken({ event: "CLICK", campaignId, contactId, destination: original });
-    replacements.push({ original, tracked: `${APP_URL}/api/t/click/${token}` });
+    replacements.push({ original, tracked: `${APP_URL}/api/t/${token}` });
   }
   for (const item of replacements) html = html.replace(item.original, item.tracked);
   return html;

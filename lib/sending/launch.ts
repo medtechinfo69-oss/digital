@@ -16,7 +16,7 @@ export async function launchCampaignSafely(id: string) {
     if (!campaign.smsProvider?.enabled || !campaign.smsSender || campaign.smsSender.declarationStatus !== "VERIFIED") throw new Error("SMS_PROVIDER");
     if (campaign.smsProvider.provider.toLowerCase() === "twilio" && (!process.env.TWILIO_ACCOUNT_SID || !process.env.TWILIO_AUTH_TOKEN)) throw new Error("PROVIDER");
     if (campaign.smsProvider.provider.toLowerCase() === "brevo" && !process.env.BREVO_API_KEY) throw new Error("PROVIDER");
-    if (!process.env.SMS_STOP_TEXT || !/\\bSTOP\\b/i.test(process.env.SMS_STOP_TEXT)) throw new Error("SMS_STOP_TEXT");
+    if (!process.env.SMS_STOP_TEXT || !/\bSTOP\b/i.test(process.env.SMS_STOP_TEXT)) throw new Error("SMS_STOP_TEXT");
   }
   type Candidate = { id: string; status: string; email: string | null; phone: string | null };
   let candidates: Candidate[];

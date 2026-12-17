@@ -1,7 +1,10 @@
 import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
 import bcrypt from "bcryptjs";
 
-const prisma = new PrismaClient();
+const connectionString = process.env.DATABASE_URL;
+if (!connectionString) throw new Error("DATABASE_URL is required to seed the database.");
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
 async function main() {
   const email = (process.env.SEED_ADMIN_EMAIL || "admin@prospectassur.local").toLowerCase();
   if (process.env.NODE_ENV === "production" && !process.env.SEED_ADMIN_PASSWORD) throw new Error("SEED_ADMIN_PASSWORD must be set before seeding in production.");
@@ -9,7 +12,9 @@ async function main() {
   if (password.length < 12) throw new Error("Seed password must be at least 12 characters.");
   const passwordHash = await bcrypt.hash(password, 12);
   await prisma.user.upsert({ where: { email }, update: {}, create: { email, name: "Administrateur", passwordHash, role: "ADMIN" } });
-  await prisma.consentTextVersion.upsert({ where: { version: 1 }, update: {}, create: { version: 1, informationText: "Je comprends que ce message est envoyé à des fins d’information et n’est pas une sollicitation commerciale abusive.", processingText: "J’accepte que mes informations soient transmises et traitées par Mutuelle Exemple SA, et que je puisse être contacté par téléphone et recevoir des offres par e-mail.", partnerNames: ["Mutuelle Exemple SA"] } });
+  // Consent text versions are append-only (DB trigger blocks UPDATE/DELETE).
+  const existingText = await prisma.consentTextVersion.findUnique({ where: { version: 1 } });
+  if (!existingText) await prisma.consentTextVersion.create({ data: { version: 1, informationText: "Je comprends que ce message est envoyé à des fins d’information et n’est pas une sollicitation commerciale abusive.", processingText: "J’accepte que mes informations soient transmises et traitées par Mutuelle Exemple SA, et que je puisse être contacté par téléphone et recevoir des offres par e-mail.", partnerNames: ["Mutuelle Exemple SA"] } });
 
   const domain = await prisma.sendingDomain.upsert({ where: { domain: "mail.exemple.fr" }, update: {}, create: { domain: "mail.exemple.fr" } });
   const sender = await prisma.senderIdentity.upsert({ where: { email: "bonjour@mail.exemple.fr" }, update: {}, create: { name: "Équipe ProspectAssur", email: "bonjour@mail.exemple.fr", domainId: domain.id } });
