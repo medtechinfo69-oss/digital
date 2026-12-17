@@ -10,10 +10,11 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "build": "node scripts/build-web.mjs",
+    "build": "node scripts/build-web.mjs && node scripts/vercel-selftest.mjs",
     "seed": "node src/seed.js --fresh",
     "smoke": "node scripts/smoke.js",
-    "package:local": "bash scripts/package-local.sh"
+    "package:local": "bash scripts/package-local.sh",
+    "selftest:vercel": "node scripts/vercel-selftest.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
