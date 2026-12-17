@@ -6,7 +6,7 @@
 
    Exposé par GET|POST /api/selfcheck, protégé par le jeton d'exploitation
    (CRON_SECRET) ou par une session administrateur. */
-import { q, storageInfo } from './db.js';
+import { q, setSetting, storageInfo } from './db.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -22,6 +22,8 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   const state = { eventFloor: 0, emailTemplate: null, smsTemplate: null, emailSender: null, smsSender: null };
 
   const ok = (cond, message) => { if (!cond) throw new Error(message); };
+  const pending = []; // contrôles indépendants exécutés en parallèle
+  const later = (menu, label, fn) => { pending.push(step(menu, label, fn)); };
 
   /* Balayage préalable : supprime les traces d'une exécution interrompue
      (fonction serverless coupée en cours de route). */
@@ -40,6 +42,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   };
   const emailTag = `selfcheck-${Date.now().toString(36)}@example.test`;
   await sweep();
+  await setSetting('selfcheck.running', { started: new Date().toISOString() }).catch(() => {});
 
   async function step(menu, label, fn) {
     const t0 = Date.now();
@@ -70,13 +73,13 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
 
   try {
   /* ------------------------------ 1. stockage --------------------------- */
-  await step('Vue d’ensemble', 'stockage persistant', async () => {
+  later('Vue d’ensemble', 'stockage persistant', async () => {
     const st = storageInfo();
     ok(st.driver === 'pg' || st.driver === 'pglite' || st.driver === 'sqlite', `pilote inconnu : ${st.driver}`);
     return `${st.driver}${st.persistent ? ' (persistant)' : ' (fichier local)'}`;
   });
 
-  await step('Vue d’ensemble', 'KPI, entonnoir et alertes', async () => {
+  later('Vue d’ensemble', 'KPI, entonnoir et alertes', async () => {
     const d = expectStatus(await asAdmin('GET', '/api/overview'), 200, 'KPI');
     ok(d.email && typeof d.email.sent === 'number', 'canal e-mail absent');
     ok(d.global && Number(d.global.contacts) > 0, 'aucun contact');
@@ -84,7 +87,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ---------------------------- 2. expéditeurs -------------------------- */
-  await step('Expéditeurs', 'création, édition, retrait', async () => {
+  later('Expéditeurs', 'création, édition, retrait', async () => {
     const created = expectStatus(await asAdmin('POST', '/api/senders', {
       label: 'Selfcheck — expéditeur', channel: 'email', provider: 'smtp',
       identity: 'selfcheck@example.test', domain: 'example.test', egress_ip: '203.0.113.9',
@@ -99,7 +102,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ------------------------------ 3. modèles ---------------------------- */
-  await step('Campagnes', 'modèles : création, édition, suppression', async () => {
+  later('Campagnes', 'modèles : création, édition, suppression', async () => {
     const created = expectStatus(await asAdmin('POST', '/api/templates', {
       name: 'Selfcheck — modèle', channel: 'email', subject: 'Test',
       body_text: 'Bonjour {{prenom}}', body_html: '<p>Bonjour</p>', version: 'v1',
@@ -113,7 +116,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ------------------------------ 4. contacts --------------------------- */
-  await step('Contacts', 'import, recherche, export, suppression', async () => {
+  later('Contacts', 'import, recherche, export, suppression', async () => {
     const imported = expectStatus(await asAdmin('POST', '/api/contacts/import', {
       csv: `email;prenom;nom;source\n${emailTag};Self;Check;diagnostic`,
     }), 200, 'import CSV');
@@ -153,9 +156,9 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
     ok(patched.name === 'Selfcheck — campagne ajustée', 'édition non appliquée');
 
     expectStatus(await asAdmin('POST', `/api/campaigns/${id}/start`), 200, 'lancement');
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 3; i++) {
       await asAdmin('GET', secret ? `/api/cron/pump?key=${encodeURIComponent(secret)}` : '/api/cron/pump');
-      await sleep(350);
+      await sleep(200);
     }
     const sent = await q.get('SELECT COUNT(*) AS n FROM messages WHERE campaign_id = ? AND status <> \'queued\'', id);
     const queued = await q.get('SELECT COUNT(*) AS n FROM messages WHERE campaign_id = ?', id);
@@ -196,7 +199,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* --------------------------- 7. consentements ------------------------- */
-  await step('Consentements', 'textes versionnés, page publique, preuve SHA-256', async () => {
+  later('Consentements', 'textes versionnés, page publique, preuve SHA-256', async () => {
     const texts = expectStatus(await asAdmin('GET', '/api/consent-texts'), 200, 'textes');
     const ctx = texts.texts?.context || {};
     const partner = texts.texts?.partner || {};
@@ -246,7 +249,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* --------------------------- 8. délivrabilité ------------------------- */
-  await step('Délivrabilité', 'IP dédiées, domaines, SPF/DKIM/DMARC, tracking', async () => {
+  later('Délivrabilité', 'IP dédiées, domaines, SPF/DKIM/DMARC, tracking', async () => {
     const d = expectStatus(await asAdmin('GET', '/api/deliverability'), 200, 'délivrabilité');
     ok(Array.isArray(d.byIp) && d.byIp.length > 0, 'aucune IP dédiée');
     ok(Array.isArray(d.byDomain) && d.byDomain.length > 0, 'aucun domaine');
@@ -264,7 +267,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ----------------------------- 9. journal ----------------------------- */
-  await step('Journal', 'filtres type/canal, pagination, export', async () => {
+  later('Journal', 'filtres type/canal, pagination, export', async () => {
     const all = expectStatus(await asAdmin('GET', '/api/events?limit=5'), 200, 'journal');
     ok(Array.isArray(all.rows) && all.rows.length > 0, 'journal vide');
     ok(Number(all.total) >= all.rows.length, 'total incohérent');
@@ -278,7 +281,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* -------------------------- 10. comptes & rôles ----------------------- */
-  await step('Compte', 'comptes, rôles et refus d’écriture en lecture', async () => {
+  later('Compte', 'comptes, rôles et refus d’écriture en lecture', async () => {
     const me = expectStatus(await asAdmin('GET', '/api/account'), 200, 'compte');
     ok(me.role === 'admin', `rôle inattendu : ${me.role}`);
     const username = `selfcheck_${Date.now().toString(36)}`;
@@ -300,7 +303,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ---------------------------- 11. sécurité ---------------------------- */
-  await step('Sécurité', 'session obligatoire et en-têtes', async () => {
+  later('Sécurité', 'session obligatoire et en-têtes', async () => {
     const anon = await invoke('GET', '/api/overview', {});
     ok(anon.status === 401, `API ouverte sans session (HTTP ${anon.status})`);
     const root = await invoke('GET', '/', {});
@@ -321,6 +324,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
     return `moteur relancé, conservation ${d.retention_days} j, purge calculée (${purge.events} événement(s))`;
   });
 
+  await Promise.all(pending);
   } finally {
   /* ------------------------------ nettoyage ----------------------------- */
   // laisse le moteur terminer les envois déjà engagés avant de balayer
@@ -348,6 +352,10 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   await q.run('DELETE FROM messages WHERE campaign_id NOT IN (SELECT id FROM campaigns)');
   await sweep();
   }
+
+  const MENU_ORDER = ['Vue d’ensemble', 'Campagnes', 'Expéditeurs', 'Contacts', 'Consentements', 'SMS',
+    'Délivrabilité', 'Journal', 'Compte', 'Sécurité', 'Exploitation'];
+  checks.sort((a, b) => MENU_ORDER.indexOf(a.menu) - MENU_ORDER.indexOf(b.menu) || a.ms - b.ms);
 
   const failed = checks.filter((c) => !c.ok);
   const menus = [...new Set(checks.map((c) => c.menu))];
