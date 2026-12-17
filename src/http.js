@@ -2,10 +2,14 @@
    fonction serverless Vercel (api/index.js). Aucune dépendance. */
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { q } from './db.js';
+
 import { catchUp } from './engine.js';
 import {
-  api, html, json, consentPage, consentDonePage, unsubPage, unsubConfirm,
+  AUTH_ENABLED, closeSession, checkCredentials, clearLoginFailures, currentSession,
+  loginPage, loginThrottled, noteLoginFailure, openSession, requireSession,
+} from './auth.js';
+import {
+  api, html, json, readBody, consentPage, consentDonePage, unsubPage, unsubConfirm,
   trackOpen, trackClick,
 } from './routes.js';
 
@@ -87,37 +91,111 @@ async function serveStatic(res, pathname, opts) {
   }
 }
 
+const PUBLIC_API = new Set(['/api/health', '/api/login', '/api/logout', '/api/me', '/api/public/consent']);
+const PUBLIC_PREFIX = ['/c/', '/u/', '/t/', '/login', '/favicon', '/logo'];
+
+async function handleAuthRoutes(req, res, pathname, url) {
+  if (pathname === '/login' && req.method === 'GET') {
+    const next = url.searchParams.get('next') || '/';
+    return html(res, 200, loginPage({ next: next.startsWith('/') ? next : '/' }));
+  }
+
+  if (pathname === '/api/login' && req.method === 'POST') {
+    const ip = (req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket?.remoteAddress || '?';
+    if (loginThrottled(ip)) {
+      return json(res, 429, { error: 'trop_de_tentatives', detail: 'Réessayez dans 5 minutes.' });
+    }
+    const body = await readBody(req);
+    if (!checkCredentials(body.username, body.password)) {
+      noteLoginFailure(ip);
+      const wantsHtml = String(req.headers.accept || '').includes('text/html')
+        && !String(req.headers['content-type'] || '').includes('application/json');
+      if (wantsHtml) {
+        return html(res, 401, loginPage({ error: 'Identifiant ou mot de passe incorrect.', next: body.next || '/' }));
+      }
+      return json(res, 401, { error: 'identifiants_invalides' });
+    }
+    clearLoginFailures(ip);
+    const { sid, header } = await openSession(req, String(body.username).trim());
+    const next = String(body.next || '').startsWith('/') ? String(body.next) : '/';
+    const wantsHtml = String(req.headers.accept || '').includes('text/html')
+      && !String(req.headers['content-type'] || '').includes('application/json');
+    if (wantsHtml) {
+      res.writeHead(303, { 'Set-Cookie': header, Location: next, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    return json(res, 200, { ok: true, user: String(body.username).trim(), token: sid }, { 'Set-Cookie': header });
+  }
+
+  if (pathname === '/api/logout' && (req.method === 'POST' || req.method === 'GET')) {
+    const header = await closeSession(req);
+    if (req.method === 'GET') {
+      res.writeHead(303, { 'Set-Cookie': header, Location: '/login', 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    return json(res, 200, { ok: true }, { 'Set-Cookie': header });
+  }
+
+  if (pathname === '/api/me' && req.method === 'GET') {
+    const s = await currentSession(req);
+    return json(res, 200, { authenticated: Boolean(s), user: s?.user || null, auth_enabled: AUTH_ENABLED });
+  }
+
+  return null;
+}
+
+const isPublic = (pathname) => PUBLIC_API.has(pathname)
+  || PUBLIC_PREFIX.some((p) => pathname === p || pathname.startsWith(p));
+
 export async function handleRequest(req, res, opts = {}) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
 
   try {
     // rattrapage des envois planifiés (indispensable hors processus long-lived)
-    if (req.method !== 'OPTIONS') catchUp();
+    if (req.method !== 'OPTIONS') await catchUp();
+
+    const authResponse = await handleAuthRoutes(req, res, pathname, url);
+    if (authResponse !== null) return authResponse;
+
+    // tout /api/* (sauf exceptions publiques) exige une session valide
+    if (pathname.startsWith('/api/') && !isPublic(pathname)) {
+      const session = await requireSession(req);
+      if (!session) return json(res, 401, { error: 'authentification_requise', login: '/login' });
+    }
 
     for (const [method, pattern] of API_ROUTES) {
       const params = match(pattern, pathname);
       if (params && method === req.method) return await api(req, res, pattern, params);
     }
 
-    if (pathname.startsWith('/c/') && req.method === 'GET') return html(res, 200, consentPage(pathname.slice(3)));
+    if (pathname.startsWith('/c/') && req.method === 'GET') return html(res, 200, await consentPage(pathname.slice(3)));
     if (pathname.startsWith('/u/')) {
       const token = pathname.slice(3);
       if (req.method === 'POST') {
-        unsubConfirm(token, req);
-        return html(res, 200, unsubPage(token, true));
+        await unsubConfirm(token, req);
+        return html(res, 200, await unsubPage(token, true));
       }
-      return html(res, 200, unsubPage(token, false));
+      return html(res, 200, await unsubPage(token, false));
     }
     if (pathname.startsWith('/t/o/') && req.method === 'GET') {
-      const gif = trackOpen(pathname.slice(5).replace(/\.gif$/, ''));
+      const gif = await trackOpen(pathname.slice(5).replace(/\.gif$/, ''));
       res.writeHead(200, { 'Content-Type': 'image/gif', 'Cache-Control': 'no-store, no-cache, must-revalidate', 'Content-Length': gif.length });
       return res.end(gif);
     }
     if (pathname.startsWith('/t/c/') && req.method === 'GET') {
-      const target = trackClick(pathname.slice(5));
+      const target = await trackClick(pathname.slice(5));
       res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
       return res.end();
+    }
+
+    if (req.method === 'GET' && AUTH_ENABLED && !isPublic(pathname)) {
+      const session = await currentSession(req);
+      if (!session) {
+        const next = encodeURIComponent(pathname + (url.search || ''));
+        res.writeHead(302, { Location: `/login?next=${next}`, 'Cache-Control': 'no-store' });
+        return res.end();
+      }
     }
 
     if (req.method === 'GET') return await serveStatic(res, pathname, opts);

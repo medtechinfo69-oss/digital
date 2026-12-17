@@ -7,13 +7,30 @@ const check = (name, cond, extra = '') => {
   else { ko++; console.log(`  ❌ ${name} ${extra}`); }
 };
 
+let COOKIE = '';
+
 const j = async (path, opts) => {
   const res = await fetch(BASE + path, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...(COOKIE ? { Cookie: COOKIE } : {}) },
     ...opts,
+    headers: { 'Content-Type': 'application/json', ...(COOKIE ? { Cookie: COOKIE } : {}), ...(opts?.headers || {}) },
     body: opts?.body ? JSON.stringify(opts.body) : undefined,
   });
   return { status: res.status, data: await res.json().catch(() => ({})) };
+};
+
+const login = async () => {
+  const res = await fetch(BASE + '/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: process.env.ADMIN_USER || 'admin',
+      password: process.env.ADMIN_PASSWORD || 'delivra2026',
+    }),
+  });
+  const raw = res.headers.getSetCookie?.() || [];
+  COOKIE = (raw.map((c) => c.split(';')[0]).join('; ')) || '';
+  return { status: res.status, cookie: COOKIE };
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -23,6 +40,16 @@ console.log(`\nTest de fumée → ${BASE}\n`);
 // 1. santé
 const health = await j('/api/health');
 check('service disponible', health.status === 200 && health.data.ok);
+
+// 1 bis. authentification
+const anon = await j('/api/overview');
+check('API protégée sans session', anon.status === 401, `(status=${anon.status})`);
+const signed = await login();
+check('connexion (admin / delivra2026)', signed.status === 200 && !!signed.cookie);
+const me = await j('/api/me');
+check('session reconnue', me.data.authenticated === true, JSON.stringify(me.data));
+const pageAnon = await fetch(`${BASE}/`, { redirect: 'manual' });
+check('interface redirigée vers /login', pageAnon.status === 302 && pageAnon.headers.get('location')?.startsWith('/login'));
 
 // 2. réinitialisation sur une base propre
 await j('/api/reset', { method: 'POST', body: {} });

@@ -26,6 +26,8 @@ header.top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom
 .top-right{margin-left:auto;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .pill{display:inline-flex;align-items:center;gap:7px;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:#0c1526;font-size:12px;color:var(--muted);white-space:nowrap}
 .pill b{color:var(--txt);font-weight:600}
+a.pill{text-decoration:none;cursor:pointer}
+a.pill.ghost:hover{border-color:var(--acc);color:var(--acc)}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:pulse 2s infinite}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(52,211,153,.5)}70%{box-shadow:0 0 0 7px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
 .dot.off{background:var(--muted);animation:none}

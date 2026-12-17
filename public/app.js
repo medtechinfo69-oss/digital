@@ -41,6 +41,10 @@ async function api(path, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+    throw new Error('session_expiree');
+  }
   if (!res.ok) throw new Error(data.error || `http_${res.status}`);
   return data;
 }

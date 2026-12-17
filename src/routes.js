@@ -1,4 +1,4 @@
-import { q, now, logEvent, raiseAlert, suppress, getSetting, setSetting } from './db.js';
+import { q, now, logEvent, raiseAlert, suppress, getSetting, setSetting, storageInfo } from './db.js';
 import {
   startCampaign, pauseCampaign, resumeCampaign, recordConsentProof, getConsentTexts,
   consentHash, publicUrl, runningCampaigns,
@@ -8,18 +8,19 @@ import { seedFresh } from './seed.js';
 
 /* ----------------------------- utilitaires ----------------------------- */
 
-export const json = (res, status, data) => {
+export const json = (res, status, data, headers = {}) => {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(body),
+    ...headers,
   });
   res.end(body);
 };
 
-export const html = (res, status, body) => {
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+export const html = (res, status, body, headers = {}) => {
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(body);
 };
 
@@ -45,8 +46,8 @@ const clientIp = (req) => {
 
 /* ------------------------------- KPI -------------------------------- */
 
-function channelKpis(channel) {
-  const m = q.get(
+async function channelKpis(channel) {
+  const m = await q.get(
     `SELECT COUNT(*) AS total,
             SUM(CASE WHEN sent_at IS NOT NULL THEN 1 ELSE 0 END) AS sent,
             SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END) AS delivered,
@@ -59,12 +60,12 @@ function channelKpis(channel) {
      FROM messages WHERE channel = ?`,
     channel,
   ) || {};
-  const unsub = q.get(
+  const unsub = (await q.get(
     `SELECT COUNT(*) AS n FROM events WHERE type = 'unsub' AND channel = ?`, channel,
-  ).n;
-  const blocked = q.get(
+  ))?.n || 0;
+  const blocked = (await q.get(
     `SELECT COUNT(*) AS n FROM events WHERE type = 'blocked' AND channel = ?`, channel,
-  ).n;
+  ))?.n || 0;
   const delivered = m.delivered || 0;
   return {
     channel,
@@ -96,7 +97,7 @@ function channelKpis(channel) {
   };
 }
 
-function timeseries(minutes = 30) {
+async function timeseries(minutes = 30) {
   const buckets = [];
   const t = Date.now();
   for (let i = minutes - 1; i >= 0; i--) {
@@ -105,7 +106,7 @@ function timeseries(minutes = 30) {
     buckets.push({ key, label: start.toISOString().slice(11, 16), sent: 0, open: 0, click: 0, lead: 0 });
   }
   const map = new Map(buckets.map((b) => [b.key, b]));
-  const rows = q.all(
+  const rows = await q.all(
     `SELECT substr(created_at,1,16) AS k, type, COUNT(*) AS n FROM events
      WHERE created_at >= ? AND type IN ('sent','open','click','consent') GROUP BY k, type`,
     new Date(t - minutes * 60000).toISOString(),
@@ -121,18 +122,18 @@ function timeseries(minutes = 30) {
   return buckets;
 }
 
-export function overview() {
-  const email = channelKpis('email');
-  const sms = channelKpis('sms');
+export async function overview() {
+  const email = await channelKpis('email');
+  const sms = await channelKpis('sms');
 
-  const senders = q.all(`
+  const senders = await q.all(`
     SELECT s.*,
       (SELECT COUNT(*) FROM messages m WHERE m.sender_id = s.id AND m.sent_at IS NOT NULL) AS sent,
       (SELECT COUNT(*) FROM messages m WHERE m.sender_id = s.id AND m.complained_at IS NOT NULL) AS complaints,
       (SELECT COUNT(*) FROM messages m WHERE m.sender_id = s.id AND m.bounced_at IS NOT NULL) AS bounces
     FROM senders s ORDER BY s.channel, s.id`);
 
-  const ips = q.all(`
+  const ips = await q.all(`
     SELECT egress_ip AS ip,
            COUNT(*) AS sent,
            SUM(CASE WHEN complained_at IS NOT NULL THEN 1 ELSE 0 END) AS complaints,
@@ -141,7 +142,7 @@ export function overview() {
            SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END) AS delivered
     FROM messages WHERE egress_ip IS NOT NULL GROUP BY egress_ip ORDER BY sent DESC`);
 
-  const campaigns = q.all(`
+  const campaigns = await q.all(`
     SELECT c.*,
       (SELECT COUNT(*) FROM messages m WHERE m.campaign_id = c.id) AS total,
       (SELECT COUNT(*) FROM messages m WHERE m.campaign_id = c.id AND m.status = 'queued') AS remaining,
@@ -150,7 +151,7 @@ export function overview() {
       (SELECT m.token FROM messages m WHERE m.campaign_id = c.id ORDER BY m.id DESC LIMIT 1) AS sample_token
     FROM campaigns c ORDER BY c.id DESC`);
 
-  const contacts = q.get(`
+  const contacts = await q.get(`
     SELECT COUNT(*) AS total,
       SUM(CASE WHEN consent_state='optin' THEN 1 ELSE 0 END) AS optin,
       SUM(CASE WHEN consent_state='ack' THEN 1 ELSE 0 END) AS ack,
@@ -158,8 +159,8 @@ export function overview() {
       SUM(CASE WHEN legal_basis='aucune' AND consent_state='none' THEN 1 ELSE 0 END) AS sans_base
     FROM contacts`) || {};
 
-  const alerts = q.all('SELECT * FROM alerts WHERE resolved = 0 ORDER BY id DESC LIMIT 12');
-  const suppression = q.get('SELECT COUNT(*) AS n FROM suppression') || { n: 0 };
+  const alerts = await q.all('SELECT * FROM alerts WHERE resolved = 0 ORDER BY id DESC LIMIT 12');
+  const suppression = await q.get('SELECT COUNT(*) AS n FROM suppression') || { n: 0 };
 
   return {
     email, sms,
@@ -175,8 +176,8 @@ export function overview() {
       sans_base: contacts.sans_base || 0,
     },
     senders, ips, campaigns, alerts,
-    timeseries: timeseries(30),
-    running: runningCampaigns(),
+    timeseries: await timeseries(30),
+    running: await runningCampaigns(),
     transport: transport.mode,
     generated_at: now(),
   };
@@ -209,13 +210,13 @@ a{color:var(--acc2)}code{background:#0a1526;padding:2px 6px;border-radius:6px;fo
 <p class="muted" style="margin-top:24px">Prototype — page publique du parcours prospect. Aucune donnée n'est transmise à un tiers.</p>
 </div></body></html>`;
 
-export function consentPage(token) {
-  const CONSENT_TEXTS = getConsentTexts();
-  const msg = q.get('SELECT * FROM messages WHERE token = ?', token);
+export async function consentPage(token) {
+  const CONSENT_TEXTS = await getConsentTexts();
+  const msg = await q.get('SELECT * FROM messages WHERE token = ?', token);
   if (!msg) return layout('Lien invalide', `<div class="card"><h1>Lien invalide ou expiré</h1><p>Ce lien de campagne n'existe pas ou a été révoqué.</p></div>`);
-  const contact = q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
-  const campaign = q.get('SELECT * FROM campaigns WHERE id = ?', msg.campaign_id);
-  const already = q.get("SELECT * FROM consent_events WHERE token = ? AND purpose = 'partenaire_optin' ORDER BY id LIMIT 1", token);
+  const contact = await q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
+  const campaign = await q.get('SELECT * FROM campaigns WHERE id = ?', msg.campaign_id);
+  const already = await q.get("SELECT * FROM consent_events WHERE token = ? AND purpose = 'partenaire_optin' ORDER BY id LIMIT 1", token);
 
   const body = `
   <div class="card">
@@ -266,8 +267,8 @@ export function consentPage(token) {
   return layout('Comparatif mutuelle — validation', body);
 }
 
-export function consentDonePage(result) {
-  const proof = q.get(
+export async function consentDonePage(result) {
+  const proof = await q.get(
     "SELECT * FROM consent_events WHERE token = ? ORDER BY id DESC LIMIT 1",
     result.token || '',
   );
@@ -294,15 +295,15 @@ export function consentDonePage(result) {
   return layout('Consentement enregistré', body);
 }
 
-export function unsubPage(token, done = false) {
-  const msg = q.get('SELECT * FROM messages WHERE token = ?', token);
+export async function unsubPage(token, done = false) {
+  const msg = await q.get('SELECT * FROM messages WHERE token = ?', token);
   return layout('Désinscription', `
   <div class="card">
     <h1>${done ? 'Vous êtes désinscrit' : 'Se désinscrire'}</h1>
     <p>${done
       ? 'Votre adresse a été ajoutée à notre liste de suppression. Aucun e-mail ne vous sera plus adressé, y compris pour d’autres campagnes. La suppression est immédiate et propagée au partenaire.'
       : 'Confirmez votre désinscription. La demande est traitée immédiatement et de façon définitive.'}</p>
-    ${msg ? `<p class="muted">Destinataire : ${q.get('SELECT email FROM contacts WHERE id=?', msg.contact_id)?.email || msg.contact_id}</p>` : ''}
+    ${msg ? `<p class="muted">Destinataire : ${await q.get('SELECT email FROM contacts WHERE id=?', msg.contact_id)?.email || msg.contact_id}</p>` : ''}
   </div>
   ${done ? '' : `<form method="post" action="/u/${token}" class="card">
     <button type="submit">Confirmer la désinscription</button>
@@ -310,13 +311,13 @@ export function unsubPage(token, done = false) {
   </form>`}`);
 }
 
-export function unsubConfirm(token, req) {
-  const msg = q.get('SELECT * FROM messages WHERE token = ?', token);
+export async function unsubConfirm(token, req) {
+  const msg = await q.get('SELECT * FROM messages WHERE token = ?', token);
   if (!msg) return { ok: false };
-  const contact = q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
+  const contact = await q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
   const value = msg.channel === 'email' ? contact.email : contact.phone;
-  suppress(msg.channel, value, msg.channel === 'email' ? 'unsubscribe' : 'stop_sms');
-  logEvent('unsub', {
+  await suppress(msg.channel, value, msg.channel === 'email' ? 'unsubscribe' : 'stop_sms');
+  await logEvent('unsub', {
     channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id,
     meta: { source: req.headers['list-unsubscribe'] ? 'one_click' : 'page', ip: clientIp(req) },
   });
@@ -325,29 +326,29 @@ export function unsubConfirm(token, req) {
 
 /* ------------------------------ tracking ------------------------------ */
 
-export function trackOpen(token) {
-  const msg = q.get('SELECT * FROM messages WHERE token = ?', token);
+export async function trackOpen(token) {
+  const msg = await q.get('SELECT * FROM messages WHERE token = ?', token);
   if (msg) {
-    q.run('UPDATE messages SET opened_at = COALESCE(opened_at, ?), open_count = open_count + 1 WHERE id = ?', now(), msg.id);
-    logEvent('open', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'pixel' } });
+    await q.run('UPDATE messages SET opened_at = COALESCE(opened_at, ?), open_count = open_count + 1 WHERE id = ?', now(), msg.id);
+    await logEvent('open', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'pixel' } });
   }
   return Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
 }
 
-export function trackClick(token) {
-  const msg = q.get('SELECT * FROM messages WHERE token = ?', token);
+export async function trackClick(token) {
+  const msg = await q.get('SELECT * FROM messages WHERE token = ?', token);
   if (msg) {
-    q.run('UPDATE messages SET clicked_at = COALESCE(clicked_at, ?), click_count = click_count + 1 WHERE id = ?', now(), msg.id);
-    logEvent('click', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'redirect' } });
-    q.run('UPDATE messages SET consent_link_at = COALESCE(consent_link_at, ?) WHERE id = ?', now(), msg.id);
-    logEvent('consent_link', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id });
+    await q.run('UPDATE messages SET clicked_at = COALESCE(clicked_at, ?), click_count = click_count + 1 WHERE id = ?', now(), msg.id);
+    await logEvent('click', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'redirect' } });
+    await q.run('UPDATE messages SET consent_link_at = COALESCE(consent_link_at, ?) WHERE id = ?', now(), msg.id);
+    await logEvent('consent_link', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id });
   }
   return `/c/${token}`;
 }
 
 /* ------------------------------- import ------------------------------- */
 
-function importCsv(text) {
+async function importCsv(text) {
   const lines = text.split(/\r?\n/).filter((l) => l.trim());
   if (!lines.length) return { inserted: 0, skipped: 0, errors: ['fichier vide'] };
   const sep = (lines[0].match(/;/g) || []).length > (lines[0].match(/,/g) || []).length ? ';' : ',';
@@ -366,8 +367,8 @@ function importCsv(text) {
     const email = iEmail >= 0 ? cells[iEmail]?.toLowerCase() : null;
     const phone = iPhone >= 0 ? cells[iPhone] : null;
     if (!email && !phone) { skipped++; continue; }
-    if (email && q.get('SELECT id FROM contacts WHERE email = ?', email)) { skipped++; continue; }
-    q.run(
+    if (email && await q.get('SELECT id FROM contacts WHERE email = ?', email)) { skipped++; continue; }
+    await q.run(
       `INSERT INTO contacts (email,phone,first_name,last_name,source,legal_basis,consent_state,created_at)
        VALUES (?,?,?,?,?,?, 'none', ?)`,
       email || null, phone || null, iFirst >= 0 ? cells[iFirst] : null, iLast >= 0 ? cells[iLast] : null,
@@ -383,11 +384,11 @@ function importCsv(text) {
 export async function api(req, res, route, params) {
   const method = req.method;
 
-  if (route === '/api/health') return json(res, 200, { ok: true, transport: transport.mode, ts: now() });
-  if (route === '/api/overview') return json(res, 200, overview());
+  if (route === '/api/health') return json(res, 200, { ok: true, transport: transport.mode, storage: storageInfo(), ts: now() });
+  if (route === '/api/overview') return json(res, 200, await overview());
 
   if (route === '/api/campaigns' && method === 'GET') {
-    return json(res, 200, q.all(`SELECT c.*,
+    return json(res, 200, await q.all(`SELECT c.*,
       (SELECT COUNT(*) FROM messages m WHERE m.campaign_id=c.id) total,
       (SELECT COUNT(*) FROM messages m WHERE m.campaign_id=c.id AND m.status='queued') remaining,
       (SELECT COUNT(*) FROM messages m WHERE m.campaign_id=c.id AND m.sent_at IS NOT NULL) sent,
@@ -397,20 +398,20 @@ export async function api(req, res, route, params) {
   }
   if (route === '/api/campaigns' && method === 'POST') {
     const b = await readBody(req);
-    const r = q.run(
+    const id = await q.insert(
       `INSERT INTO campaigns (name,channel,template_id,status,rate_per_min,rotate_after,sender_pool,require_consent,created_at)
        VALUES (?,?,?, 'draft', ?, ?, ?, ?, ?)`,
       b.name || 'Nouvelle campagne', b.channel || 'email', Number(b.template_id) || null,
       Number(b.rate_per_min) || 60, Number(b.rotate_after) || 50,
       JSON.stringify((b.sender_pool || []).map(Number)), b.require_consent ? 1 : 0, now(),
     );
-    return json(res, 201, q.get('SELECT * FROM campaigns WHERE id = ?', r.lastInsertRowid));
+    return json(res, 201, await q.get('SELECT * FROM campaigns WHERE id = ?', id));
   }
   if (route === '/api/campaigns/:id/stats') {
     const id = Number(params.id);
-    const c = q.get('SELECT * FROM campaigns WHERE id = ?', id);
+    const c = await q.get('SELECT * FROM campaigns WHERE id = ?', id);
     if (!c) return json(res, 404, { error: 'campagne_inconnue' });
-    const perSender = q.all(`
+    const perSender = await q.all(`
       SELECT s.identity, s.egress_ip, COUNT(m.id) AS sent,
              SUM(CASE WHEN m.opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opens,
              SUM(CASE WHEN m.complained_at IS NOT NULL THEN 1 ELSE 0 END) AS complaints
@@ -418,14 +419,14 @@ export async function api(req, res, route, params) {
       WHERE m.campaign_id = ? GROUP BY s.id`, id);
     return json(res, 200, { campaign: c, perSender });
   }
-  if (route === '/api/campaigns/:id/start') return json(res, 200, startCampaign(Number(params.id)));
-  if (route === '/api/campaigns/:id/pause') return json(res, 200, pauseCampaign(Number(params.id)));
-  if (route === '/api/campaigns/:id/resume') return json(res, 200, resumeCampaign(Number(params.id)));
+  if (route === '/api/campaigns/:id/start') return json(res, 200, await startCampaign(Number(params.id)));
+  if (route === '/api/campaigns/:id/pause') return json(res, 200, await pauseCampaign(Number(params.id)));
+  if (route === '/api/campaigns/:id/resume') return json(res, 200, await resumeCampaign(Number(params.id)));
 
-  if (route === '/api/senders' && method === 'GET') return json(res, 200, q.all('SELECT * FROM senders ORDER BY channel, id'));
+  if (route === '/api/senders' && method === 'GET') return json(res, 200, await q.all('SELECT * FROM senders ORDER BY channel, id'));
   if (route === '/api/senders' && method === 'POST') {
     const b = await readBody(req);
-    const r = q.run(
+    const id = await q.insert(
       `INSERT INTO senders (channel,label,provider,identity,domain,egress_ip,daily_quota,rotate_after,sent_today,warmup_day,reputation,spf_ok,dkim_ok,dmarc_ok,status,created_at)
        VALUES (?,?,?,?,?,?,?,?,0,1,80,?,?,?,?,?)`,
       b.channel || 'email', b.label || 'Nouvel expéditeur', b.provider || 'smtp', b.identity,
@@ -434,33 +435,33 @@ export async function api(req, res, route, params) {
       b.spf_ok ? 1 : 0, b.dkim_ok ? 1 : 0, b.dmarc_ok ? 1 : 0,
       b.status || 'active', now(),
     );
-    return json(res, 201, q.get('SELECT * FROM senders WHERE id = ?', r.lastInsertRowid));
+    return json(res, 201, await q.get('SELECT * FROM senders WHERE id = ?', id));
   }
   if (route === '/api/senders/:id') {
     const id = Number(params.id);
     if (method === 'PATCH') {
       const b = await readBody(req);
-      const cur = q.get('SELECT * FROM senders WHERE id = ?', id);
+      const cur = await q.get('SELECT * FROM senders WHERE id = ?', id);
       if (!cur) return json(res, 404, { error: 'inconnu' });
-      q.run(
+      await q.run(
         `UPDATE senders SET label=?, status=?, daily_quota=?, rotate_after=?, reputation=?, dmarc_ok=?, spf_ok=?, dkim_ok=? WHERE id=?`,
         b.label ?? cur.label, b.status ?? cur.status, Number(b.daily_quota ?? cur.daily_quota),
         Number(b.rotate_after ?? cur.rotate_after), Number(b.reputation ?? cur.reputation),
         Number(b.dmarc_ok ?? cur.dmarc_ok), Number(b.spf_ok ?? cur.spf_ok), Number(b.dkim_ok ?? cur.dkim_ok), id,
       );
-      return json(res, 200, q.get('SELECT * FROM senders WHERE id = ?', id));
+      return json(res, 200, await q.get('SELECT * FROM senders WHERE id = ?', id));
     }
-    if (method === 'DELETE') { q.run('DELETE FROM senders WHERE id = ?', id); return json(res, 200, { ok: true }); }
+    if (method === 'DELETE') { await q.run('DELETE FROM senders WHERE id = ?', id); return json(res, 200, { ok: true }); }
   }
 
-  if (route === '/api/templates' && method === 'GET') return json(res, 200, q.all('SELECT * FROM templates ORDER BY id DESC'));
+  if (route === '/api/templates' && method === 'GET') return json(res, 200, await q.all('SELECT * FROM templates ORDER BY id DESC'));
   if (route === '/api/templates' && method === 'POST') {
     const b = await readBody(req);
-    const r = q.run(
+    const id = await q.insert(
       `INSERT INTO templates (name,channel,subject,body_html,body_text,version,created_at) VALUES (?,?,?,?,?,?,?)`,
       b.name, b.channel || 'email', b.subject || null, b.body_html || null, b.body_text || null, b.version || 'v1', now(),
     );
-    return json(res, 201, q.get('SELECT * FROM templates WHERE id = ?', r.lastInsertRowid));
+    return json(res, 201, await q.get('SELECT * FROM templates WHERE id = ?', id));
   }
 
   if (route === '/api/contacts') {
@@ -473,24 +474,24 @@ export async function api(req, res, route, params) {
     if (filter === 'optin') where += " AND consent_state='optin'";
     if (filter === 'suppressed') where += ' AND suppressed=1';
     if (filter === 'none') where += " AND consent_state='none'";
-    const rows = q.all(`SELECT * FROM contacts WHERE ${where} ORDER BY id LIMIT 300`, ...args);
-    const total = q.get('SELECT COUNT(*) AS n FROM contacts').n;
+    const rows = await q.all(`SELECT * FROM contacts WHERE ${where} ORDER BY id LIMIT 300`, ...args);
+    const total = (await q.get('SELECT COUNT(*) AS n FROM contacts'))?.n || 0;
     return json(res, 200, { rows, total, shown: rows.length });
   }
   if (route === '/api/contacts/import' && method === 'POST') {
     const b = await readBody(req);
-    return json(res, 200, importCsv(String(b.csv || '')));
+    return json(res, 200, await importCsv(String(b.csv || '')));
   }
   if (route === '/api/contacts/:id/suppress' && method === 'POST') {
-    const c = q.get('SELECT * FROM contacts WHERE id = ?', Number(params.id));
+    const c = await q.get('SELECT * FROM contacts WHERE id = ?', Number(params.id));
     if (!c) return json(res, 404, { error: 'inconnu' });
-    suppress('email', c.email, 'manual');
-    logEvent('unsub', { channel: 'email', contactId: c.id, meta: { source: 'manuel' } });
+    await suppress('email', c.email, 'manual');
+    await logEvent('unsub', { channel: 'email', contactId: c.id, meta: { source: 'manuel' } });
     return json(res, 200, { ok: true });
   }
 
   if (route === '/api/leads') {
-    const rows = q.all(`
+    const rows = await q.all(`
       SELECT ce.*, c.email, c.phone, c.first_name, c.last_name, ca.name AS campaign_name
       FROM consent_events ce
       LEFT JOIN contacts c ON c.id = ce.contact_id
@@ -500,7 +501,7 @@ export async function api(req, res, route, params) {
     return json(res, 200, rows);
   }
   if (route === '/api/leads.csv') {
-    const rows = q.all(`
+    const rows = await q.all(`
       SELECT ce.id, ce.created_at, c.email, c.phone, c.first_name, c.last_name,
              ce.purpose, ce.granted, ce.text_version, ce.text_hash, ce.ip, ce.user_agent
       FROM consent_events ce LEFT JOIN contacts c ON c.id = ce.contact_id ORDER BY ce.id DESC`);
@@ -512,7 +513,7 @@ export async function api(req, res, route, params) {
   }
 
   if (route === '/api/sample-link') {
-    const msg = q.get(`SELECT m.*, c.email, c.phone FROM messages m JOIN contacts c ON c.id=m.contact_id ORDER BY m.id DESC LIMIT 1`);
+    const msg = await q.get(`SELECT m.*, c.email, c.phone FROM messages m JOIN contacts c ON c.id=m.contact_id ORDER BY m.id DESC LIMIT 1`);
     if (!msg) return json(res, 404, { error: 'aucun_message' });
     return json(res, 200, {
       url: `${BASE_URL_PUBLIC}/c/${msg.token}`,
@@ -524,23 +525,23 @@ export async function api(req, res, route, params) {
     });
   }
 
-  if (route === '/api/suppression') return json(res, 200, q.all('SELECT * FROM suppression ORDER BY id DESC LIMIT 300'));
+  if (route === '/api/suppression') return json(res, 200, await q.all('SELECT * FROM suppression ORDER BY id DESC LIMIT 300'));
 
   if (route === '/api/events') {
     const url = new URL(req.url, 'http://x');
     const limit = Math.min(Number(url.searchParams.get('limit')) || 80, 500);
-    return json(res, 200, q.all('SELECT * FROM events ORDER BY id DESC LIMIT ?', limit));
+    return json(res, 200, await q.all('SELECT * FROM events ORDER BY id DESC LIMIT ?', limit));
   }
 
   if (route === '/api/deliverability') {
-    const byIp = q.all(`
+    const byIp = await q.all(`
       SELECT egress_ip AS ip, COUNT(*) AS sent,
         SUM(CASE WHEN complained_at IS NOT NULL THEN 1 ELSE 0 END) AS complaints,
         SUM(CASE WHEN bounced_at IS NOT NULL THEN 1 ELSE 0 END) AS bounces,
         SUM(CASE WHEN delivered_at IS NOT NULL THEN 1 ELSE 0 END) AS delivered,
         SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opens
       FROM messages WHERE egress_ip IS NOT NULL GROUP BY egress_ip ORDER BY sent DESC`);
-    const byDomain = q.all(`
+    const byDomain = await q.all(`
       SELECT s.domain, s.identity, s.spf_ok, s.dkim_ok, s.dmarc_ok, s.status, s.reputation, s.sent_today, s.daily_quota
       FROM senders s WHERE s.channel='email' ORDER BY s.id`);
     return json(res, 200, { byIp, byDomain, transport: transport.mode });
@@ -548,18 +549,18 @@ export async function api(req, res, route, params) {
 
   if (route === '/api/simulate/complaint' && method === 'POST') {
     const b = await readBody(req);
-    const msg = q.get(
+    const msg = await q.get(
       `SELECT * FROM messages WHERE campaign_id = ? AND sent_at IS NOT NULL AND complained_at IS NULL ORDER BY id DESC LIMIT 1`,
-      Number(b.campaignId) || q.get('SELECT MAX(id) AS id FROM campaigns').id,
+      Number(b.campaignId) || (await q.get('SELECT MAX(id) AS id FROM campaigns'))?.id,
     );
     if (!msg) return json(res, 400, { error: 'aucun_message_eligible' });
-    const contact = q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
-    q.run("UPDATE messages SET complained_at = ?, status='complained' WHERE id = ?", now(), msg.id);
-    logEvent('complaint', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'fbl_arf', simulated: true } });
-    suppress(msg.channel, msg.channel === 'email' ? contact.email : contact.phone, 'complaint');
-    const s = q.get(`SELECT COUNT(*) sent, SUM(CASE WHEN complained_at IS NOT NULL THEN 1 ELSE 0 END) complaints FROM messages WHERE campaign_id=?`, msg.campaign_id);
+    const contact = await q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
+    await q.run("UPDATE messages SET complained_at = ?, status='complained' WHERE id = ?", now(), msg.id);
+    await logEvent('complaint', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'fbl_arf', simulated: true } });
+    await suppress(msg.channel, msg.channel === 'email' ? contact.email : contact.phone, 'complaint');
+    const s = await q.get(`SELECT COUNT(*) sent, SUM(CASE WHEN complained_at IS NOT NULL THEN 1 ELSE 0 END) complaints FROM messages WHERE campaign_id=?`, msg.campaign_id);
     const rate = s.sent ? (s.complaints / s.sent) : 0;
-    raiseAlert(rate > 0.001 ? 'critical' : 'warning',
+    await raiseAlert(rate > 0.001 ? 'critical' : 'warning',
       `Signalement spam détecté (${(rate * 100).toFixed(2)} %)`,
       `Contact retiré automatiquement (${contact.email || contact.phone}) et ajouté à la liste de suppression. Source : boucle de rétroaction ARF.`);
     return json(res, 200, { ok: true, complaintRate: +(rate * 100).toFixed(3) });
@@ -567,41 +568,41 @@ export async function api(req, res, route, params) {
 
   if (route === '/api/simulate/unsub' && method === 'POST') {
     const b = await readBody(req);
-    const msg = q.get(`SELECT * FROM messages WHERE campaign_id = ? AND sent_at IS NOT NULL ORDER BY id DESC LIMIT 1`, Number(b.campaignId) || 1);
+    const msg = await q.get(`SELECT * FROM messages WHERE campaign_id = ? AND sent_at IS NOT NULL ORDER BY id DESC LIMIT 1`, Number(b.campaignId) || 1);
     if (!msg) return json(res, 400, { error: 'aucun_message' });
-    const contact = q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
-    suppress(msg.channel, msg.channel === 'email' ? contact.email : contact.phone, 'unsubscribe');
-    logEvent('unsub', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'simulation' } });
+    const contact = await q.get('SELECT * FROM contacts WHERE id = ?', msg.contact_id);
+    await suppress(msg.channel, msg.channel === 'email' ? contact.email : contact.phone, 'unsubscribe');
+    await logEvent('unsub', { channel: msg.channel, campaignId: msg.campaign_id, messageId: msg.id, contactId: msg.contact_id, meta: { source: 'simulation' } });
     return json(res, 200, { ok: true });
   }
 
   if (route === '/api/consent-texts') {
-    const texts = getConsentTexts();
+    const texts = await getConsentTexts();
     if (method === 'GET') return json(res, 200, { texts, hashes: {
       context: consentHash(texts.context.text), partner: consentHash(texts.partner.text),
     } });
     const b = await readBody(req);
     const next = { context: { ...texts.context, ...b.context }, partner: { ...texts.partner, ...b.partner } };
-    setSetting('consent_texts', next);
+    await setSetting('consent_texts', next);
     return json(res, 200, { ok: true, texts: next });
   }
 
   if (route === '/api/reset' && method === 'POST') {
-    seedFresh();
+    await seedFresh();
     return json(res, 200, { ok: true });
   }
 
   if (route === '/api/public/consent' && method === 'POST') {
     const b = await readBody(req);
-    const result = recordConsentProof({
+    const result = await recordConsentProof({
       token: String(b.token || ''),
       ack: b.ack === '1' || b.ack === 'on' || b.ack === true,
       optin: b.optin === '1' || b.optin === 'on' || b.optin === true,
       ip: clientIp(req),
       userAgent: req.headers['user-agent'] || '',
     });
-    if (!result.ok) return html(res, 400, consentDonePage({ optin: false, token: '' }));
-    return html(res, 200, consentDonePage({ optin: b.optin === '1' || b.optin === 'on' || b.optin === true, token: String(b.token) }));
+    if (!result.ok) return html(res, 400, await consentDonePage({ optin: false, token: '' }));
+    return html(res, 200, await consentDonePage({ optin: b.optin === '1' || b.optin === 'on' || b.optin === true, token: String(b.token) }));
   }
 
   return json(res, 404, { error: 'route_inconnue', route });
