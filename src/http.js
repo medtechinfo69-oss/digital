@@ -243,7 +243,7 @@ function internalCall(method, path, { body = null, cookie = '' } = {}) {
       },
       on() {}, once() {}, removeListener() {},
     };
-    Promise.resolve(handleRequest(request, response, {})).catch(reject);
+    Promise.resolve(handleRequest(request, response, { skipPump: true })).catch(reject);
   });
 }
 
@@ -307,7 +307,7 @@ export async function handleRequest(req, res, opts = {}) {
 
   try {
     // rattrapage des envois planifiés (indispensable hors processus long-lived)
-    if (req.method !== 'OPTIONS') await catchUp();
+    if (req.method !== 'OPTIONS' && !opts.skipPump) await catchUp();
 
     const selfCheckResponse = await handleSelfCheckRoute(req, res, pathname, url);
     if (selfCheckResponse !== null) return selfCheckResponse;

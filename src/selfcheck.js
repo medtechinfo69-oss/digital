@@ -23,6 +23,24 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
 
   const ok = (cond, message) => { if (!cond) throw new Error(message); };
 
+  /* Balayage préalable : supprime les traces d'une exécution interrompue
+     (fonction serverless coupée en cours de route). */
+  const sweep = async () => {
+    await q.run("DELETE FROM events WHERE campaign_id IN (SELECT id FROM campaigns WHERE name LIKE 'Selfcheck%')");
+    await q.run("DELETE FROM messages WHERE campaign_id IN (SELECT id FROM campaigns WHERE name LIKE 'Selfcheck%')");
+    await q.run("DELETE FROM campaigns WHERE name LIKE 'Selfcheck%'");
+    await q.run('DELETE FROM events WHERE campaign_id IS NOT NULL AND campaign_id NOT IN (SELECT id FROM campaigns)');
+    await q.run('DELETE FROM messages WHERE campaign_id NOT IN (SELECT id FROM campaigns)');
+    await q.run("DELETE FROM contacts WHERE email LIKE 'selfcheck%' AND id NOT IN (SELECT contact_id FROM messages)");
+    await q.run("DELETE FROM suppression WHERE value LIKE 'selfcheck%'");
+    await q.run("DELETE FROM senders WHERE label LIKE 'Selfcheck%' AND id NOT IN (SELECT sender_id FROM messages WHERE sender_id IS NOT NULL)");
+    await q.run("DELETE FROM templates WHERE name LIKE 'Selfcheck%'");
+    await q.run("DELETE FROM sessions WHERE username LIKE 'selfcheck%'");
+    await q.run("DELETE FROM users WHERE username LIKE 'selfcheck%'");
+  };
+  const emailTag = `selfcheck-${Date.now().toString(36)}@example.test`;
+  await sweep();
+
   async function step(menu, label, fn) {
     const t0 = Date.now();
     try {
@@ -50,6 +68,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   state.emailSender = senders.find((s) => s.channel === 'email' && s.status === 'active') || null;
   state.smsSender = senders.find((s) => s.channel === 'sms') || null;
 
+  try {
   /* ------------------------------ 1. stockage --------------------------- */
   await step('Vue d’ensemble', 'stockage persistant', async () => {
     const st = storageInfo();
@@ -94,7 +113,6 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   });
 
   /* ------------------------------ 4. contacts --------------------------- */
-  const emailTag = `selfcheck-${Date.now().toString(36)}@example.test`;
   await step('Contacts', 'import, recherche, export, suppression', async () => {
     const imported = expectStatus(await asAdmin('POST', '/api/contacts/import', {
       csv: `email;prenom;nom;source\n${emailTag};Self;Check;diagnostic`,
@@ -303,9 +321,10 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
     return `moteur relancé, conservation ${d.retention_days} j, purge calculée (${purge.events} événement(s))`;
   });
 
+  } finally {
   /* ------------------------------ nettoyage ----------------------------- */
   // laisse le moteur terminer les envois déjà engagés avant de balayer
-  await sleep(250);
+  await sleep(150);
   for (const id of trash.campaigns) {
     await q.run('DELETE FROM events WHERE campaign_id = ?', id);
     await q.run('DELETE FROM messages WHERE campaign_id = ?', id);
@@ -327,6 +346,8 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   await q.run('DELETE FROM events WHERE id > ? AND campaign_id IS NOT NULL AND campaign_id NOT IN (SELECT id FROM campaigns)',
     Number(startEvent?.n || 0));
   await q.run('DELETE FROM messages WHERE campaign_id NOT IN (SELECT id FROM campaigns)');
+  await sweep();
+  }
 
   const failed = checks.filter((c) => !c.ok);
   const menus = [...new Set(checks.map((c) => c.menu))];
