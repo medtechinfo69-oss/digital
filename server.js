@@ -3,8 +3,10 @@ import { initDb, storageInfo } from './src/db.js';
 import { seedFresh } from './src/seed.js';
 import { clearTimers, catchUp } from './src/engine.js';
 import { handleRequest } from './src/http.js';
+import { ensureAdminUser } from './src/auth.js';
 
 await initDb({ seed: seedFresh });
+await ensureAdminUser();
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';

@@ -73,7 +73,7 @@ const ov1 = (await j('/api/overview')).data;
 check('envois en cours', ov1.running.some((r) => r.id === cid), JSON.stringify(ov1.running));
 check('débit respecté (~4 s à 240/min)', ov1.running[0]?.sent >= 4, `(sent=${ov1.running[0]?.sent})`);
 
-const events = (await j('/api/events?limit=500')).data;
+const events = (await j('/api/events?limit=500')).data.rows || [];
 const rotations = events.filter((e) => e.type === 'rotate' && e.campaign_id === cid);
 check('rotation après X envois', rotations.length >= 2, `(${rotations.length} rotations)`);
 check('rotation tracée avec IP/identité', !!rotations[0] && JSON.parse(rotations[0].meta).after === 3);

@@ -3,7 +3,8 @@
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 
-import { catchUp } from './engine.js';
+import { catchUp, runningCampaigns } from './engine.js';
+import { q } from './db.js';
 import {
   AUTH_ENABLED, closeSession, checkCredentials, clearLoginFailures, currentSession,
   loginPage, loginThrottled, noteLoginFailure, openSession, requireSession,
@@ -26,10 +27,20 @@ const MIME = {
 
 const API_ROUTES = [
   ['GET', '/api/health'],
+  ['GET', '/api/account'],
+  ['POST', '/api/account/password'],
+  ['GET', '/api/users'],
+  ['POST', '/api/users'],
+  ['DELETE', '/api/users/:id'],
+  ['POST', '/api/users/:id/password'],
+  ['POST', '/api/maintenance/purge'],
   ['GET', '/api/overview'],
   ['GET', '/api/campaigns'],
   ['POST', '/api/campaigns'],
   ['GET', '/api/campaigns/:id/stats'],
+  ['PATCH', '/api/campaigns/:id'],
+  ['DELETE', '/api/campaigns/:id'],
+  ['POST', '/api/campaigns/:id/duplicate'],
   ['POST', '/api/campaigns/:id/start'],
   ['POST', '/api/campaigns/:id/pause'],
   ['POST', '/api/campaigns/:id/resume'],
@@ -39,14 +50,19 @@ const API_ROUTES = [
   ['DELETE', '/api/senders/:id'],
   ['GET', '/api/templates'],
   ['POST', '/api/templates'],
+  ['PATCH', '/api/templates/:id'],
+  ['DELETE', '/api/templates/:id'],
   ['GET', '/api/contacts'],
+  ['GET', '/api/contacts.csv'],
   ['POST', '/api/contacts/import'],
   ['POST', '/api/contacts/:id/suppress'],
+  ['POST', '/api/contacts/:id/restore'],
   ['GET', '/api/leads'],
   ['GET', '/api/leads.csv'],
   ['GET', '/api/sample-link'],
   ['GET', '/api/suppression'],
   ['GET', '/api/events'],
+  ['POST', '/api/alerts/:id/resolve'],
   ['GET', '/api/deliverability'],
   ['POST', '/api/simulate/complaint'],
   ['POST', '/api/simulate/unsub'],
@@ -91,8 +107,33 @@ async function serveStatic(res, pathname, opts) {
   }
 }
 
-const PUBLIC_API = new Set(['/api/health', '/api/login', '/api/logout', '/api/me', '/api/public/consent']);
-const PUBLIC_PREFIX = ['/c/', '/u/', '/t/', '/login', '/favicon', '/logo'];
+const PUBLIC_API = new Set(['/api/health', '/api/login', '/api/logout', '/api/me',
+  '/api/public/consent', '/api/cron/pump']);
+const PUBLIC_PREFIX = ['/c/', '/u/', '/t/', '/login', '/favicon', '/logo', '/app.js', '/styles.css'];
+
+/* Déclencheur d'envoi pour un planificateur externe (Vercel Cron, cron-job.org…).
+   Authentification par jeton partagé ; sans CRON_SECRET défini, la route est
+   réservée aux sessions authentifiées pour ne pas ouvrir de porte dérobée. */
+async function handleCronRoute(req, res, pathname, url) {
+  if (pathname !== '/api/cron/pump' || !['GET', 'POST'].includes(req.method)) return null;
+  const secret = process.env.CRON_SECRET || '';
+  if (secret) {
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+    const provided = bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
+    if (provided !== secret) return json(res, 401, { error: 'jeton_invalide' });
+  } else {
+    const session = await currentSession(req);
+    if (!session) return json(res, 401, { error: 'authentification_requise' });
+  }
+  await catchUp();
+  // ménage quotidien : événements anciens, alertes traitées, sessions expirées
+  const days = Math.max(Number(process.env.RETENTION_DAYS) || 180, 7);
+  const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+  await q.deleteOldEvents(cutoff);
+  return json(res, 200, {
+    ok: true, running: runningCampaigns(), retention_days: days, ts: new Date().toISOString(),
+  });
+}
 
 async function handleAuthRoutes(req, res, pathname, url) {
   if (pathname === '/login' && req.method === 'GET') {
@@ -138,7 +179,9 @@ async function handleAuthRoutes(req, res, pathname, url) {
 
   if (pathname === '/api/me' && req.method === 'GET') {
     const s = await currentSession(req);
-    return json(res, 200, { authenticated: Boolean(s), user: s?.user || null, auth_enabled: AUTH_ENABLED });
+    return json(res, 200, {
+      authenticated: Boolean(s), user: s?.user || null, role: s?.role || null, auth_enabled: AUTH_ENABLED,
+    });
   }
 
   return null;
@@ -147,26 +190,53 @@ async function handleAuthRoutes(req, res, pathname, url) {
 const isPublic = (pathname) => PUBLIC_API.has(pathname)
   || PUBLIC_PREFIX.some((p) => pathname === p || pathname.startsWith(p));
 
+const CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+  + "script-src 'self' 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+function securityHeaders(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader('Content-Security-Policy', CSP);
+  if ((req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+}
+
 export async function handleRequest(req, res, opts = {}) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
+  securityHeaders(req, res);
 
   try {
     // rattrapage des envois planifiés (indispensable hors processus long-lived)
     if (req.method !== 'OPTIONS') await catchUp();
+
+    const cronResponse = await handleCronRoute(req, res, pathname, url);
+    if (cronResponse !== null) return cronResponse;
 
     const authResponse = await handleAuthRoutes(req, res, pathname, url);
     if (authResponse !== null) return authResponse;
 
     // tout /api/* (sauf exceptions publiques) exige une session valide
     if (pathname.startsWith('/api/') && !isPublic(pathname)) {
-      const session = await requireSession(req);
-      if (!session) return json(res, 401, { error: 'authentification_requise', login: '/login' });
+      const current = await currentSession(req);
+      if (!current) return json(res, 401, { error: 'authentification_requise', login: '/login' });
+    }
+
+    const session = await requireSession(req);
+
+    // un compte en lecture seule ne peut pas modifier l'état
+    if (pathname.startsWith('/api/') && session && session.role !== 'admin'
+      && req.method !== 'GET' && !pathname.startsWith('/api/account')
+      && !pathname.startsWith('/api/logout')) {
+      return json(res, 403, { error: 'lecture_seule', detail: 'Ce compte est en consultation.' });
     }
 
     for (const [method, pattern] of API_ROUTES) {
       const params = match(pattern, pathname);
-      if (params && method === req.method) return await api(req, res, pattern, params);
+      if (params && method === req.method) return await api(req, res, pattern, params, session);
     }
 
     if (pathname.startsWith('/c/') && req.method === 'GET') return html(res, 200, await consentPage(pathname.slice(3)));

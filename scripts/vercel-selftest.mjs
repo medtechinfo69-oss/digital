@@ -31,6 +31,8 @@ function call(path, method = 'GET', { body = '', cookie = '', accept = 'applicat
     const res = {
       statusCode: 200,
       headers: {},
+      setHeader(k, v) { this.headers[k] = v; return this; },
+      getHeader(k) { return this.headers[k]; },
       writeHead(code, headers = {}) { this.statusCode = code; Object.assign(this.headers, headers); return this; },
       end(chunk) {
         if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk));

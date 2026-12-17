@@ -5,6 +5,7 @@ import {
 } from './engine.js';
 import { transport } from './transports.js';
 import { seedFresh } from './seed.js';
+import { changePassword, createUser, deleteUser, listUsers, resetUserPassword } from './auth.js';
 
 /* ----------------------------- utilitaires ----------------------------- */
 
@@ -381,10 +382,53 @@ async function importCsv(text) {
 
 /* ------------------------------- API ---------------------------------- */
 
-export async function api(req, res, route, params) {
+export async function api(req, res, route, params, session = null) {
   const method = req.method;
 
   if (route === '/api/health') return json(res, 200, { ok: true, transport: transport.mode, storage: storageInfo(), ts: now() });
+
+  if (route === '/api/account') {
+    const account = session ? await q.get('SELECT id, username, role, created_at, last_login FROM users WHERE username = ?', session.user) : null;
+    return json(res, 200, {
+      user: session?.user || null,
+      role: session?.role || null,
+      account: account || null,
+      sessions: session ? (await q.get('SELECT COUNT(*) AS n FROM sessions WHERE username = ?', session.user))?.n : 0,
+    });
+  }
+  if (route === '/api/account/password' && method === 'POST') {
+    if (!session) return json(res, 401, { error: 'authentification_requise' });
+    const b = await readBody(req);
+    const r = await changePassword(session.user, b.current, b.next, session.id);
+    return json(res, r.ok ? 200 : 400, r);
+  }
+
+  if (route === '/api/users') {
+    if (method === 'GET') return json(res, 200, await listUsers());
+    const b = await readBody(req);
+    const r = await createUser({ username: b.username, password: b.password, role: b.role });
+    return json(res, r.ok ? 201 : 400, r);
+  }
+  if (route === '/api/users/:id' && method === 'DELETE') {
+    const r = await deleteUser(Number(params.id), session?.user);
+    return json(res, r.ok ? 200 : 400, r);
+  }
+  if (route === '/api/users/:id/password' && method === 'POST') {
+    const target = await q.get('SELECT username FROM users WHERE id = ?', Number(params.id));
+    if (!target) return json(res, 404, { error: 'compte_inconnu' });
+    const b = await readBody(req);
+    const r = await resetUserPassword(target.username, b.password);
+    return json(res, r.ok ? 200 : 400, r);
+  }
+  if (route === '/api/maintenance/purge' && method === 'POST') {
+    const b = await readBody(req);
+    const days = Math.min(Math.max(Number(b.days) || 180, 1), 3650);
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString();
+    const ev = await q.run('DELETE FROM events WHERE created_at < ?', cutoff);
+    const al = await q.run('DELETE FROM alerts WHERE resolved = 1 AND created_at < ?', cutoff);
+    const se = await q.run('DELETE FROM sessions WHERE expires_at < ?', now());
+    return json(res, 200, { ok: true, days, events: ev.changes, alerts: al.changes, sessions: se.changes, cutoff });
+  }
   if (route === '/api/overview') return json(res, 200, await overview());
 
   if (route === '/api/campaigns' && method === 'GET') {
@@ -406,6 +450,39 @@ export async function api(req, res, route, params) {
       JSON.stringify((b.sender_pool || []).map(Number)), b.require_consent ? 1 : 0, now(),
     );
     return json(res, 201, await q.get('SELECT * FROM campaigns WHERE id = ?', id));
+  }
+  if (route === '/api/campaigns/:id' && method === 'PATCH') {
+    const id = Number(params.id);
+    const c = await q.get('SELECT * FROM campaigns WHERE id = ?', id);
+    if (!c) return json(res, 404, { error: 'campagne_inconnue' });
+    const b = await readBody(req);
+    await q.run('UPDATE campaigns SET name = ?, rate_per_min = ?, rotate_after = ?, require_consent = ?, sender_pool = ? WHERE id = ?',
+      String(b.name ?? c.name), Number(b.rate_per_min ?? c.rate_per_min),
+      Number(b.rotate_after ?? c.rotate_after), Number(b.require_consent ?? c.require_consent),
+      Array.isArray(b.sender_pool) && b.sender_pool.length ? JSON.stringify(b.sender_pool.map(Number)) : c.sender_pool,
+      id);
+    return json(res, 200, await q.get('SELECT * FROM campaigns WHERE id = ?', id));
+  }
+  if (route === '/api/campaigns/:id' && method === 'DELETE') {
+    const id = Number(params.id);
+    const c = await q.get('SELECT * FROM campaigns WHERE id = ?', id);
+    if (!c) return json(res, 404, { error: 'campagne_inconnue' });
+    if (c.status === 'running') return json(res, 409, { error: 'campagne_en_cours', detail: 'Mettre en pause avant suppression.' });
+    await q.run('DELETE FROM messages WHERE campaign_id = ?', id);
+    await q.run('DELETE FROM campaigns WHERE id = ?', id);
+    await logEvent('campaign_deleted', { channel: c.channel, meta: { campaign_id: id, name: c.name } });
+    return json(res, 200, { ok: true });
+  }
+  if (route === '/api/campaigns/:id/duplicate' && method === 'POST') {
+    const id = Number(params.id);
+    const c = await q.get('SELECT * FROM campaigns WHERE id = ?', id);
+    if (!c) return json(res, 404, { error: 'campagne_inconnue' });
+    const newId = await q.insert(
+      `INSERT INTO campaigns (name,channel,template_id,status,rate_per_min,rotate_after,sender_pool,require_consent,created_at)
+       VALUES (?,?,?, 'draft', ?,?,?,?,?)`,
+      `${c.name} (copie)`, c.channel, c.template_id, c.rate_per_min, c.rotate_after,
+      c.sender_pool, c.require_consent, now());
+    return json(res, 201, await q.get('SELECT * FROM campaigns WHERE id = ?', newId));
   }
   if (route === '/api/campaigns/:id/stats') {
     const id = Number(params.id);
@@ -464,19 +541,56 @@ export async function api(req, res, route, params) {
     return json(res, 201, await q.get('SELECT * FROM templates WHERE id = ?', id));
   }
 
+  if (route === '/api/templates/:id' && method === 'DELETE') {
+    const id = Number(params.id);
+    const used = await q.get('SELECT COUNT(*) AS n FROM campaigns WHERE template_id = ?', id);
+    if (Number(used?.n)) return json(res, 409, { error: 'modele_utilise', detail: 'Ce modèle est référencé par une campagne.' });
+    await q.run('DELETE FROM templates WHERE id = ?', id);
+    return json(res, 200, { ok: true });
+  }
+  if (route === '/api/templates/:id' && method === 'PATCH') {
+    const id = Number(params.id);
+    const cur = await q.get('SELECT * FROM templates WHERE id = ?', id);
+    if (!cur) return json(res, 404, { error: 'modele_inconnu' });
+    const b = await readBody(req);
+    await q.run('UPDATE templates SET name = ?, subject = ?, body_html = ?, body_text = ?, version = ? WHERE id = ?',
+      String(b.name ?? cur.name), b.subject ?? cur.subject, b.body_html ?? cur.body_html,
+      b.body_text ?? cur.body_text, String(b.version ?? cur.version), id);
+    return json(res, 200, await q.get('SELECT * FROM templates WHERE id = ?', id));
+  }
+
   if (route === '/api/contacts') {
     const url = new URL(req.url, 'http://x');
-    const search = (url.searchParams.get('q') || '').toLowerCase();
+    const search = (url.searchParams.get('q') || '').trim().toLowerCase();
     const filter = url.searchParams.get('filter') || 'all';
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 50, 1), 500);
+    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0);
     let where = '1=1';
     const args = [];
-    if (search) { where += ' AND (lower(email) LIKE ? OR lower(first_name) LIKE ? OR lower(last_name) LIKE ? OR phone LIKE ?)'; args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`); }
+    if (search) {
+      where += ' AND (lower(email) LIKE ? OR lower(first_name) LIKE ? OR lower(last_name) LIKE ? OR phone LIKE ?)';
+      args.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+    }
     if (filter === 'optin') where += " AND consent_state='optin'";
     if (filter === 'suppressed') where += ' AND suppressed=1';
-    if (filter === 'none') where += " AND consent_state='none'";
-    const rows = await q.all(`SELECT * FROM contacts WHERE ${where} ORDER BY id LIMIT 300`, ...args);
-    const total = (await q.get('SELECT COUNT(*) AS n FROM contacts'))?.n || 0;
-    return json(res, 200, { rows, total, shown: rows.length });
+    if (filter === 'none') where += " AND consent_state='none' AND suppressed=0";
+    const total = (await q.get(`SELECT COUNT(*) AS n FROM contacts WHERE ${where}`, ...args))?.n || 0;
+    const all = (await q.get('SELECT COUNT(*) AS n FROM contacts'))?.n || 0;
+    const rows = await q.all(
+      `SELECT * FROM contacts WHERE ${where} ORDER BY id LIMIT ? OFFSET ?`, ...args, limit, offset);
+    return json(res, 200, { rows, total, all, shown: rows.length, limit, offset, query: search, filter });
+  }
+  if (route === '/api/contacts.csv') {
+    const rows = await q.all('SELECT * FROM contacts ORDER BY id');
+    const head = ['id', 'email', 'telephone', 'prenom', 'nom', 'source', 'base_legale', 'consentement', 'optin_email', 'optin_sms', 'supprime', 'cree_le'];
+    const csv = [head.join(';'), ...rows.map((r) => [r.id, r.email, r.phone, r.first_name, r.last_name,
+      r.source, r.legal_basis, r.consent_state, r.email_optin, r.phone_optin, r.suppressed, r.created_at].join(';'))].join('\n');
+    res.writeHead(200, {
+      'Content-Type': 'text/csv; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="contacts.csv"',
+      'Cache-Control': 'no-store',
+    });
+    return res.end('\ufeff' + csv);
   }
   if (route === '/api/contacts/import' && method === 'POST') {
     const b = await readBody(req);
@@ -486,7 +600,20 @@ export async function api(req, res, route, params) {
     const c = await q.get('SELECT * FROM contacts WHERE id = ?', Number(params.id));
     if (!c) return json(res, 404, { error: 'inconnu' });
     await suppress('email', c.email, 'manual');
+    if (c.phone) await suppress('sms', c.phone, 'manual');
+    await q.run('UPDATE contacts SET suppressed = 1, email_optin = 0, phone_optin = 0 WHERE id = ?', c.id);
     await logEvent('unsub', { channel: 'email', contactId: c.id, meta: { source: 'manuel' } });
+    return json(res, 200, { ok: true });
+  }
+
+  if (route === '/api/contacts/:id/restore' && method === 'POST') {
+    const c = await q.get('SELECT * FROM contacts WHERE id = ?', Number(params.id));
+    if (!c) return json(res, 404, { error: 'inconnu' });
+    await q.run('UPDATE contacts SET suppressed = 0, consent_state = ?, email_optin = ?, phone_optin = ? WHERE id = ?',
+      c.consent_state === 'suppressed' ? 'none' : c.consent_state, c.email_optin, c.phone_optin, c.id);
+    await q.run('DELETE FROM suppression WHERE (channel = ? AND value = ?) OR (channel = ? AND value = ?)',
+      'email', c.email, 'sms', c.phone);
+    await logEvent('restore', { channel: 'email', contactId: c.id, meta: { source: 'manuel' } });
     return json(res, 200, { ok: true });
   }
 
@@ -529,8 +656,24 @@ export async function api(req, res, route, params) {
 
   if (route === '/api/events') {
     const url = new URL(req.url, 'http://x');
-    const limit = Math.min(Number(url.searchParams.get('limit')) || 80, 500);
-    return json(res, 200, await q.all('SELECT * FROM events ORDER BY id DESC LIMIT ?', limit));
+    const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 80, 1), 1000);
+    const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0);
+    const type = url.searchParams.get('type') || '';
+    const channel = url.searchParams.get('channel') || '';
+    let where = '1=1';
+    const args = [];
+    if (type && type !== 'all') { where += ' AND type = ?'; args.push(type); }
+    if (channel) { where += ' AND channel = ?'; args.push(channel); }
+    const total = (await q.get(`SELECT COUNT(*) AS n FROM events WHERE ${where}`, ...args))?.n || 0;
+    const rows = await q.all(
+      `SELECT * FROM events WHERE ${where} ORDER BY id DESC LIMIT ? OFFSET ?`, ...args, limit, offset);
+    return json(res, 200, { rows, total, offset, limit });
+  }
+
+  if (route === '/api/alerts/:id/resolve' && method === 'POST') {
+    const id = Number(params.id);
+    await q.run('UPDATE alerts SET resolved = 1 WHERE id = ?', id);
+    return json(res, 200, { ok: true });
   }
 
   if (route === '/api/deliverability') {
@@ -582,9 +725,21 @@ export async function api(req, res, route, params) {
       context: consentHash(texts.context.text), partner: consentHash(texts.partner.text),
     } });
     const b = await readBody(req);
-    const next = { context: { ...texts.context, ...b.context }, partner: { ...texts.partner, ...b.partner } };
+    const bump = (current, incoming) => {
+      const text = incoming?.text ?? current.text;
+      const version = incoming?.version ?? current.version;
+      if (text === current.text || incoming?.version) return { version, text };
+      // le texte change sans version explicite : on incrémente la mineure pour
+      // que l'empreinte SHA-256 reste rattachable à une version identifiable
+      const m = String(current.version).match(/^(.*-v)(\d+)(?:\.(\d+))?$/);
+      const v = m ? `${m[1]}${m[2]}.${Number(m[3] || 0) + 1}` : `${current.version}-${Date.now().toString(36)}`;
+      return { version: v, text };
+    };
+    const next = { context: bump(texts.context, b.context), partner: bump(texts.partner, b.partner) };
     await setSetting('consent_texts', next);
-    return json(res, 200, { ok: true, texts: next });
+    return json(res, 200, { ok: true, texts: next, hashes: {
+      context: consentHash(next.context.text), partner: consentHash(next.partner.text),
+    } });
   }
 
   if (route === '/api/reset' && method === 'POST') {

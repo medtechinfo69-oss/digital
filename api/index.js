@@ -5,6 +5,7 @@
    connexion échoue — l'application reste utilisable dans les deux cas. */
 import { initDb, storageInfo } from '../src/db.js';
 import { seedFresh } from '../src/seed.js';
+import { ensureAdminUser } from '../src/auth.js';
 import { handleRequest } from '../src/http.js';
 import { INDEX_HTML } from '../src/web.js';
 
@@ -12,7 +13,10 @@ let booting = null;
 
 function boot() {
   if (!booting) {
-    booting = initDb({ seed: seedFresh }).catch((err) => {
+    booting = initDb({ seed: seedFresh }).then(async () => {
+      const created = await ensureAdminUser();
+      if (created) console.log('[boot] compte administrateur créé');
+    }).catch((err) => {
       console.error('[boot]', err);
       throw err;
     });

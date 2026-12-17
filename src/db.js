@@ -170,6 +170,15 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS users (
+  id            {{ID}},
+  username      TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role          TEXT NOT NULL DEFAULT 'admin',
+  created_at    TEXT NOT NULL,
+  last_login    TEXT
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   id         TEXT PRIMARY KEY,
   username   TEXT NOT NULL,
@@ -418,6 +427,31 @@ async function insertMany(table, columns, rows) {
   return done;
 }
 
+/* Après une insertion avec identifiants explicites, les séquences PostgreSQL
+   ne sont pas avancées : sans cette remise à niveau, la première insertion du
+   moteur entrerait en collision avec les identifiants du jeu de démonstration. */
+async function syncSequences(tables) {
+  if (!driver || driver.kind === SQLITE) return;
+  for (const t of tables) {
+    try {
+      await driver.row(`SELECT setval(pg_get_serial_sequence('${t}', 'id'),
+        GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${t}), 1), true) AS v`);
+    } catch (err) {
+      console.error('[db] séquence non synchronisée', t, err.message);
+    }
+  }
+}
+
+/* Purge d'exploitation : événements au-delà de la durée de conservation. */
+async function deleteOldEvents(cutoff) {
+  if (!driver) return 0;
+  const res = await driver.exec('DELETE FROM events WHERE created_at < ?', [cutoff]);
+  await driver.exec(`DELETE FROM sessions WHERE expires_at < ?`, [nowIso()]);
+  return res.changes || 0;
+}
+
+const nowIso = () => new Date().toISOString();
+
 /* Repart à zéro sur les tables de démonstration, avec des identifiants
    repartant de 1 dans les deux dialectes. Les sessions ne sont pas touchées. */
 async function resetTables(tables) {
@@ -441,6 +475,8 @@ export const q = {
   },
   insertMany,
   resetTables,
+  syncSequences,
+  deleteOldEvents,
   async get(sql, ...p) {
     if (!driver) throw new Error('base_non_initialisee');
     return driver.row(sql, p);

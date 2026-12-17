@@ -14,7 +14,9 @@
     "seed": "node src/seed.js --fresh",
     "smoke": "node scripts/smoke.js",
     "package:local": "bash scripts/package-local.sh",
-    "selftest:vercel": "node scripts/vercel-selftest.mjs"
+    "selftest:vercel": "node scripts/vercel-selftest.mjs",
+    "test": "node scripts/ui-contract.mjs && node scripts/smoke.js && node scripts/e2e.js",
+    "test:load": "node scripts/loadtest.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

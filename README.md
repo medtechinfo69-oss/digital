@@ -51,8 +51,8 @@ En mode `mock`, **aucun message ne part réellement** : tout le cycle de vie (d�
 | Moteur d'envoi | `src/engine.js` | file, débit (msg/min), rotation après X envois, quotas, cycle de vie, preuve de consentement |
 | Transports | `src/transports.js`, `src/smtp.js` | adaptateurs mock / SMTP (client maison testé) / Twilio / HTTP générique |
 | API & pages publiques | `src/routes.js` | KPI, campagnes, expéditeurs, contacts, leads, tracking, désinscription one-click |
-| Interface | `public/` | 8 écrans, aucun framework |
-| Authentification | `src/auth.js` | sessions en base, cookie HttpOnly, limitation des tentatives, page `/login` |
+| Interface | `public/` | 9 écrans (vue d'ensemble, campagnes, expéditeurs, contacts, consentements, SMS, délivrabilité, journal, compte), aucun framework |
+| Comptes & sessions | `src/auth.js` | mots de passe scrypt, rôles administrateur/consultation, sessions en base, page `/login` |
 | Données de démo | `src/seed.js` | 240 contacts, 4 comptes SMTP, 3 sender IDs SMS, 1 campagne historique cohérente |
 
 ## API (extrait)
@@ -60,7 +60,16 @@ En mode `mock`, **aucun message ne part réellement** : tout le cycle de vie (d�
 ```
 GET  /api/overview                  KPI, entonnoir, séries temporelles, alertes
 GET  /api/campaigns                 liste + progression
-POST /api/campaigns/:id/start|pause|resume
+POST /api/campaigns                 création (canal, modèle, pool, cadence)
+PATCH|DELETE /api/campaigns/:id     édition / suppression (jamais pendant un envoi)
+POST /api/campaigns/:id/start|pause|resume|duplicate
+GET  /api/campaigns/:id/stats       détail par expéditeur
+GET  /api/templates  POST           modèles (PATCH|DELETE /api/templates/:id)
+GET  /api/users  POST  DELETE       comptes et rôles (administrateur)
+GET  /api/account  POST /api/account/password
+POST /api/maintenance/purge         purge de conservation
+GET  /api/cron/pump                 déclencheur d'envoi + purge planifiée
+GET  /api/contacts.csv              export de la base
 GET  /api/senders   POST /api/senders   PATCH /api/senders/:id
 GET  /api/contacts?q=&filter=       import : POST /api/contacts/import {csv}
 GET  /api/leads                     registre des consentements
@@ -97,15 +106,25 @@ Le prototype attribue à chaque compte une **IP de sortie dédiée et stable**, 
 
 ## Authentification
 
-Sessions serveur (table `sessions`, cookie `HttpOnly` + `SameSite=Lax`, 7 jours), mot de passe comparé en temps constant, limitation à 8 tentatives par IP et par 5 minutes.
+Comptes en base (`users`) : mot de passe haché avec **scrypt** (sel unique de 16 octets), rôles **administrateur** (tout) et **consultation** (lecture seule, refusée en écriture côté serveur).
+Sessions serveur (table `sessions`, cookie `HttpOnly` + `SameSite=Lax`, 7 jours), 8 tentatives de connexion par IP et par 5 minutes, en-têtes `CSP`, `X-Frame-Options`, `nosniff` et HSTS en HTTPS.
+Le premier compte administrateur est créé au démarrage depuis `ADMIN_USER` / `ADMIN_PASSWORD` ; l'onglet **Compte** permet ensuite de changer de mot de passe, de créer des comptes et de les supprimer.
 
 - Toute l'API `/api/*` est fermée sauf `/api/health`, `/api/login`, `/api/logout`, `/api/me`, `/api/public/consent`.
 - Les pages publiques `/c/:token` (consentement), `/u/:token` (désinscription) et `/t/*` (tracking) restent ouvertes : elles sont destinées aux destinataires.
-- « Réinitialiser » est donc protégé.
+- « Réinitialiser » est donc protégé (et réservé au rôle administrateur).
+
+## Exploitation
+
+- **Déclencheur d'envoi** : `GET /api/cron/pump` (en-tête `Authorization: Bearer <CRON_SECRET>`) pour un planificateur externe ; sans secret défini, la route exige une session administrateur. Il exécute aussi la **purge de conservation** (`RETENTION_DAYS`, défaut 180 jours).
+- **Purge manuelle** : onglet Compte → « Purger maintenant » (événements anciens, alertes traitées, sessions expirées).
+- **Tests** : `npm test` (contrat interface ↔ serveur, 27 tests de fumée, 67 tests de parcours complet), `npm run test:load` (charge synthétique).
+
+Mesures locales (SQLite, 300 requêtes, 10 en parallèle, 0 erreur) : KPI 654 req/s (p95 27 ms) · journal 1 351 req/s · contacts 1 389 req/s · écritures 1 829 req/s.
 
 ## Limites
 
-Transport `mock` par défaut (aucun message ne part réellement) ; un seul rôle (pas de multi-tenant ni de RBAC) ; pas de webhooks fournisseurs réels ; simulations probabilistes des ouvertures/clics ; sessions non révocables globalement (une par appareil) ; pas de double authentification. Voir § 11 de l'étude.
+Transport `mock` par défaut (aucun message ne part réellement) ; une seule organisation par instance (pas de multi-tenant) ; pas de webhooks fournisseurs réels ; simulations probabilistes des ouvertures/clics ; pas de double authentification ; charge mesurée sur une instance locale, pas en serverless. Voir § 11 de l'étude.
 
 ## Documentation
 

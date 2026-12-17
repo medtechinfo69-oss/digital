@@ -115,6 +115,7 @@ export async function seedFresh() {
   const eventRows = [];
   const consentRows = [];
   const suppressions = new Map();
+  const suppressedIds = [];
   const leadIds = [];
 
   const stamp = () => new Date().toISOString();
@@ -159,10 +160,12 @@ export async function seedFresh() {
     if (complaint) {
       addEvent('complaint', { campaignId: past, messageId: mid, contactId });
       suppressions.set(emailFor(i), 'complaint');
+      suppressedIds.push(contactId);
     }
     if (unsub) {
       addEvent('unsub', { campaignId: past, messageId: mid, contactId });
       suppressions.set(emailFor(i), 'unsubscribe');
+      suppressedIds.push(contactId);
     }
 
     if (lead) {
@@ -204,6 +207,14 @@ export async function seedFresh() {
   if (suppressions.size) {
     await q.insertMany('suppression', ['channel', 'value', 'reason', 'created_at'],
       [...suppressions].map(([value, reason]) => ['email', value, reason, iso(t0)]));
+  }
+
+  // les identifiants sont explicites : on recale les séquences PostgreSQL
+  await q.syncSequences(['contacts', 'messages']);
+
+  if (suppressedIds.length) {
+    await q.run(`UPDATE contacts SET suppressed = 1, email_optin = 0, phone_optin = 0
+                 WHERE id IN (${suppressedIds.map(() => '?').join(',')})`, ...suppressedIds);
   }
 
   if (leadIds.length) {

@@ -4,7 +4,7 @@
      ADMIN_USER      (défaut « admin »)
      ADMIN_PASSWORD  (défaut « delivra2026 », à changer en production)
      AUTH_DISABLED=1 (désactive la protection — déconseillé) */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { q, now } from './db.js';
 
 export const AUTH_ENABLED = process.env.AUTH_DISABLED !== '1';
@@ -48,7 +48,8 @@ export async function currentSession(req) {
     await q.run('DELETE FROM sessions WHERE id = ?', sid);
     return null;
   }
-  return { id: row.id, user: row.username };
+  const account = await q.get('SELECT role FROM users WHERE username = ?', row.username);
+  return { id: row.id, user: row.username, role: account?.role || 'lecture' };
 }
 
 export async function requireSession(req) {
@@ -70,14 +71,98 @@ export async function closeSession(req) {
   return cookieHeader('', { maxAge: 0, req });
 }
 
-/* --------------------------- mot de passe / IP -------------------------- */
+/* --------------------------- comptes & mots de passe -------------------- */
 
-export function checkCredentials(user, password) {
-  const a = sha(String(user || '').trim());
-  const b = sha(ADMIN_USER);
-  const c = sha(String(password || ''));
-  const d = sha(ADMIN_PASSWORD);
-  return timingSafeEqual(a, b) && timingSafeEqual(c, d);
+export function hashPassword(password) {
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+
+export function verifyPassword(password, stored) {
+  if (!stored) return false;
+  if (!String(stored).startsWith('scrypt$')) return false;
+  const [, salt, hash] = String(stored).split('$');
+  if (!salt || !hash) return false;
+  const candidate = scryptSync(String(password), salt, 64);
+  const expected = Buffer.from(hash, 'hex');
+  return candidate.length === expected.length && timingSafeEqual(candidate, expected);
+}
+
+/* Crée le compte administrateur de départ (une seule fois, depuis l'environnement). */
+export async function ensureAdminUser() {
+  const count = (await q.get('SELECT COUNT(*) AS n FROM users'))?.n || 0;
+  if (Number(count) > 0) return false;
+  await q.run('INSERT INTO users (username, password_hash, role, created_at) VALUES (?,?,?,?)',
+    ADMIN_USER, hashPassword(ADMIN_PASSWORD), 'admin', now());
+  return true;
+}
+
+export async function listUsers() {
+  return q.all('SELECT id, username, role, created_at, last_login FROM users ORDER BY id');
+}
+
+export async function createUser({ username, password, role = 'admin' }) {
+  const name = String(username || '').trim();
+  if (!/^[a-zA-Z0-9._-]{3,40}$/.test(name)) return { ok: false, error: 'identifiant_invalide' };
+  if (String(password || '').length < 8) return { ok: false, error: 'mot_de_passe_trop_court' };
+  const exists = await q.get('SELECT id FROM users WHERE username = ?', name);
+  if (exists) return { ok: false, error: 'identifiant_deja_pris' };
+  const id = await q.insert('INSERT INTO users (username, password_hash, role, created_at) VALUES (?,?,?,?)',
+    name, hashPassword(password), role === 'lecture' ? 'lecture' : 'admin', now());
+  return { ok: true, id };
+}
+
+export async function deleteUser(id, current) {
+  const target = await q.get('SELECT * FROM users WHERE id = ?', id);
+  if (!target) return { ok: false, error: 'inconnu' };
+  if (target.username === current) return { ok: false, error: 'impossible_supprimer_soi_meme' };
+  const admins = (await q.get('SELECT COUNT(*) AS n FROM users WHERE role = ?', 'admin'))?.n || 0;
+  if (target.role === 'admin' && Number(admins) <= 1) return { ok: false, error: 'dernier_administrateur' };
+  await q.run('DELETE FROM sessions WHERE username = ?', target.username);
+  await q.run('DELETE FROM users WHERE id = ?', id);
+  return { ok: true };
+}
+
+export async function changePassword(username, currentPassword, nextPassword, keepSessionId = null) {
+  const account = await q.get('SELECT * FROM users WHERE username = ?', username);
+  if (!account) return { ok: false, error: 'compte_inconnu' };
+  if (!verifyPassword(currentPassword, account.password_hash)) return { ok: false, error: 'mot_de_passe_actuel_invalide' };
+  if (String(nextPassword || '').length < 8) return { ok: false, error: 'mot_de_passe_trop_court' };
+  await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(nextPassword), account.id);
+  // les autres sessions du compte sont invalidées immédiatement
+  await q.run('UPDATE sessions SET expires_at = ? WHERE username = ? AND id <> ?',
+    new Date(0).toISOString(), username, keepSessionId || '');
+  return { ok: true };
+}
+
+export async function resetUserPassword(username, nextPassword) {
+  const account = await q.get('SELECT * FROM users WHERE username = ?', username);
+  if (!account) return { ok: false, error: 'compte_inconnu' };
+  if (String(nextPassword || '').length < 8) return { ok: false, error: 'mot_de_passe_trop_court' };
+  await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hashPassword(nextPassword), account.id);
+  return { ok: true };
+}
+
+/* Vérifie un couple identifiant / mot de passe :
+   1) compte en base (scrypt) ; 2) amorçage depuis les variables d'environnement. */
+export async function checkCredentials(user, password) {
+  const name = String(user || '').trim();
+  const account = await q.get('SELECT * FROM users WHERE username = ?', name);
+  if (account) {
+    const ok = verifyPassword(password, account.password_hash);
+    if (ok) await q.run('UPDATE users SET last_login = ? WHERE id = ?', now(), account.id);
+    return ok;
+  }
+  const total = (await q.get('SELECT COUNT(*) AS n FROM users'))?.n || 0;
+  if (Number(total) === 0) {
+    const a = sha(name);
+    const b = sha(ADMIN_USER);
+    const c = sha(String(password || ''));
+    const d = sha(ADMIN_PASSWORD);
+    return timingSafeEqual(a, b) && timingSafeEqual(c, d);
+  }
+  return false;
 }
 
 const attempts = new Map(); // ip -> { n, until }

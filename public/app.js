@@ -5,9 +5,12 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 
 const state = {
   tab: 'overview', ov: null, campaigns: [], senders: [], templates: [],
-  contacts: { rows: [], total: 0 }, leads: [], events: [], deliv: null,
-  consentTexts: null, sampleLink: null, eventFilter: 'all',
-  contactFilter: 'all', contactQuery: '',
+  contacts: { rows: [], total: 0, all: 0, offset: 0, limit: 50 },
+  leads: [], events: [], eventsTotal: 0, deliv: null,
+  consentTexts: null, sampleLink: null, account: null, users: [],
+  eventFilter: 'all', eventChannel: 'all',
+  contactFilter: 'all', contactQuery: '', contactOffset: 0, contactLimit: 50,
+  detail: null, busy: false,
 };
 
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -52,13 +55,20 @@ async function api(path, options = {}) {
 /* ------------------------------- chargement ------------------------------- */
 
 async function load() {
-  const [ov, campaigns, senders, templates] = await Promise.all([
-    api('/api/overview'), api('/api/campaigns'), api('/api/senders'), api('/api/templates'),
+  const [ov, campaigns, senders, templates, account] = await Promise.all([
+    api('/api/overview'), api('/api/campaigns'), api('/api/senders'), api('/api/templates'), api('/api/account'),
   ]);
-  Object.assign(state, { ov, campaigns, senders, templates });
+  Object.assign(state, { ov, campaigns, senders, templates, account });
+
+  if (state.tab === 'account' && account.role === 'admin') {
+    state.users = await api('/api/users');
+  }
 
   if (state.tab === 'contacts') {
-    const qs = new URLSearchParams({ filter: state.contactFilter, q: state.contactQuery });
+    const qs = new URLSearchParams({
+      filter: state.contactFilter, q: state.contactQuery,
+      offset: state.contactOffset, limit: state.contactLimit,
+    });
     state.contacts = await api(`/api/contacts?${qs}`);
   }
   if (state.tab === 'consent') {
@@ -68,7 +78,14 @@ async function load() {
     state.leads = leads; state.consentTexts = texts; state.sampleLink = sample;
   }
   if (state.tab === 'journal' || state.tab === 'overview') {
-    state.events = await api('/api/events?limit=200');
+    const qs = new URLSearchParams({
+      limit: 200, offset: 0,
+      type: state.tab === 'journal' && state.eventFilter !== 'all' ? state.eventFilter : '',
+      channel: state.tab === 'journal' && state.eventChannel !== 'all' ? state.eventChannel : '',
+    });
+    const r = await api(`/api/events?${qs}`);
+    state.events = r.rows || [];
+    state.eventsTotal = r.total || state.events.length;
   }
   if (state.tab === 'deliverability') {
     state.deliv = await api('/api/deliverability');
@@ -90,7 +107,8 @@ function renderHeader() {
     <span class="pill">Transport e-mail : <b>${t.email}</b></span>
     <span class="pill">SMS : <b>${t.sms}</b></span>
     <span class="pill">Base : <b>${fmt(ov.global.contacts)}</b> contacts · <b>${fmt(ov.global.optin)}</b> opt-in</span>
-    <button class="sm" data-act="reset">Réinitialiser la démo</button>`;
+    <span class="pill">${esc(state.account?.user || '—')} · <b>${state.account?.role === 'admin' ? 'admin' : 'lecture'}</b></span>
+    ${state.account?.role === 'admin' ? '<button class="sm" data-act="reset">Réinitialiser la démo</button>' : ''}`;
 }
 
 const kpi = (label, value, detail, cls = '') => `
@@ -138,8 +156,9 @@ function alertBox(a) {
   const ic = a.severity === 'critical' ? '!' : a.severity === 'warning' ? '!' : 'i';
   return `<div class="alert ${a.severity}">
     <div class="ic">${ic}</div>
-    <div><b>${esc(a.title)}</b><div class="muted small">${esc(a.detail || '')}</div>
+    <div style="flex:1"><b>${esc(a.title)}</b><div class="muted small">${esc(a.detail || '')}</div>
     <div class="tiny muted" style="margin-top:4px">${dt(a.created_at)}</div></div>
+    <button class="sm ghost" data-act="resolve-alert" data-id="${a.id}">Traiter</button>
   </div>`;
 }
 
@@ -250,6 +269,8 @@ function renderCampaigns() {
   };
 
   return `
+  ${state.detail ? renderCampaignDetail() : ''}
+
   <div class="card" style="margin-bottom:14px">
     <h3>Nouvelle campagne</h3>
     <p class="sub">Importez une base, choisissez un modèle, un pool d'expéditeurs et la cadence de rotation.</p>
@@ -298,13 +319,16 @@ function renderCampaigns() {
             <td class="num">${fmt(sent)}<div class="tiny muted">${total ? `${p} %` : '—'}</div></td>
             <td class="num">${fmt(c.leads || 0)}</td>
             <td><div class="row-actions">
-              ${c.status === 'draft' || c.status === 'done' ? '<span class="tiny muted">—</span>' : ''}
               ${c.status === 'draft' ? `<button class="sm primary" data-act="start" data-id="${c.id}">Lancer</button>` : ''}
               ${c.status === 'running' ? `<button class="sm" data-act="pause" data-id="${c.id}">Pause</button>` : ''}
               ${c.status === 'paused' ? `<button class="sm primary" data-act="resume" data-id="${c.id}">Reprendre</button>` : ''}
+              <button class="sm ghost" data-act="campaign-detail" data-id="${c.id}">Détail</button>
+              <button class="sm ghost" data-act="campaign-edit" data-id="${c.id}">Éditer</button>
+              <button class="sm ghost" data-act="campaign-duplicate" data-id="${c.id}">Dupliquer</button>
               ${c.sample_token ? `<button class="sm ghost" data-act="copy-consent" data-token="${esc(c.sample_token)}">Lien consentement</button>` : ''}
               <button class="sm danger" data-act="simulate-complaint" data-id="${c.id}">Simuler plainte</button>
               <button class="sm" data-act="simulate-unsub" data-id="${c.id}">Simuler désinscription</button>
+              ${c.status !== 'running' ? `<button class="sm danger" data-act="campaign-delete" data-id="${c.id}">Supprimer</button>` : ''}
             </div></td>
           </tr>`;
         }).join('') || '<tr><td colspan="8" class="muted">Aucune campagne.</td></tr>'}
@@ -312,8 +336,70 @@ function renderCampaigns() {
     </table>
   </div>
 
+  ${renderTemplates()}
+
   <div class="note" style="margin-top:14px">
     <b>Ce que fait le moteur :</b> chaque message est mis en file, envoyé au débit configuré, puis l'expéditeur tourne automatiquement après <b>X envois</b> (paramètre par campagne) en respectant le quota journalier de chaque compte. Les bounces durs, plaintes et désinscriptions alimentent immédiatement la liste de suppression : un contact qui se plaint n'est jamais réutilisé, même sur une autre campagne.
+  </div>`;
+}
+
+function renderCampaignDetail() {
+  const d = state.detail;
+  const c = d.campaign;
+  const rows = d.perSender || [];
+  const badge = { draft: 'grey', running: 'acc', paused: 'warn', done: 'blue' }[c.status] || 'grey';
+  return `<div class="card" style="margin-bottom:14px;border-color:#2f4a72">
+    <div class="sp">
+      <div><h3>Détail — ${esc(c.name)}</h3>
+        <p class="sub">#${c.id} · ${c.channel.toUpperCase()} · <span class="b ${badge}">${c.status}</span> · ${c.rate_per_min}/min · rotation après ${c.rotate_after} envois</p></div>
+      <div class="row-actions">
+        <button class="sm ghost" data-act="campaign-detail-close">Fermer</button>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>Expéditeur</th><th>IP de sortie</th><th class="num">Envois</th><th class="num">Ouvertures</th><th class="num">Plaintes</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr>
+        <td class="small mono">${esc(r.identity)}</td>
+        <td class="mono small">${esc(r.egress_ip || '—')}</td>
+        <td class="num">${fmt(r.sent)}</td>
+        <td class="num">${fmt(r.opens)}</td>
+        <td class="num">${fmt(r.complaints)}</td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted small">Aucun envoi réalisé sur cette campagne.</td></tr>'}</tbody>
+    </table>
+    <div class="hr"></div>
+    <div class="small muted">Pool : ${JSON.parse(c.sender_pool || '[]').join(', ') || '—'} · consentement documenté ${c.require_consent ? 'exigé' : 'non exigé'} · créée le ${dt(c.created_at)}</div>
+  </div>`;
+}
+
+function renderTemplates() {
+  const tpls = state.templates || [];
+  return `<div class="card" style="margin-bottom:14px">
+    <h3>Modèles de message</h3>
+    <p class="sub">Variables disponibles : <code>{{prenom}}</code>, <code>{{lien_comparatif}}</code>, <code>{{lien_desinscription}}</code>.</p>
+    <table>
+      <thead><tr><th>Modèle</th><th>Canal</th><th>Version</th><th>Objet / texte</th><th></th></tr></thead>
+      <tbody>${tpls.map((t) => `<tr>
+        <td><b class="small">${esc(t.name)}</b><div class="tiny muted">#${t.id}</div></td>
+        <td><span class="b ${t.channel === 'email' ? 'blue' : 'violet'}">${t.channel}</span></td>
+        <td class="small">${esc(t.version)}</td>
+        <td class="small muted">${esc(short(t.subject || t.body_text || '', 90))}</td>
+        <td><button class="sm danger" data-act="template-delete" data-id="${t.id}">Supprimer</button></td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted small">Aucun modèle.</td></tr>'}</tbody>
+    </table>
+    <details style="margin-top:12px">
+      <summary class="small muted" style="cursor:pointer">Ajouter un modèle</summary>
+      <form data-form="template" style="margin-top:12px">
+        <div class="form-grid">
+          <div><label class="fld">Nom</label><input name="name" required placeholder="Relance SMS — 2 liens"></div>
+          <div><label class="fld">Canal</label><select name="channel"><option value="email">E-mail</option><option value="sms">SMS</option></select></div>
+          <div><label class="fld">Objet (e-mail)</label><input name="subject" placeholder="Votre comparatif 2026"></div>
+          <div><label class="fld">Version</label><input name="version" value="v1"></div>
+        </div>
+        <label class="fld">Texte</label>
+        <textarea name="body_text" required placeholder="Bonjour {{prenom}}, … {{lien_comparatif}}"></textarea>
+        <div class="row-actions" style="margin-top:12px"><button class="primary sm" type="submit">Créer le modèle</button></div>
+      </form>
+    </details>
   </div>`;
 }
 
@@ -359,6 +445,7 @@ function renderSenders() {
         <td><div class="row-actions">
           <button class="sm" data-act="edit-sender" data-id="${s.id}">Éditer</button>
           <button class="sm ghost" data-act="toggle-sender" data-id="${s.id}" data-status="${s.status}">${s.status === 'paused' ? 'Activer' : 'Mettre en pause'}</button>
+          <button class="sm danger" data-act="delete-sender" data-id="${s.id}">Retirer</button>
         </div></td>
       </tr>`).join('')}</tbody>
     </table>
@@ -376,6 +463,8 @@ function renderSenders() {
         <div><label class="fld">IP de sortie dédiée</label><input name="egress_ip" placeholder="51.83.44.19"></div>
         <div><label class="fld">Quota journalier</label><input name="daily_quota" type="number" value="200"></div>
         <div><label class="fld">Rotation après X envois</label><input name="rotate_after" type="number" value="50"></div>
+        <div><label class="fld">SPF en place</label><select name="spf_ok"><option value="1">Oui</option><option value="">Non</option></select></div>
+        <div><label class="fld">DKIM en place</label><select name="dkim_ok"><option value="1">Oui</option><option value="">Non</option></select></div>
         <div><label class="fld">DMARC en place</label><select name="dmarc_ok"><option value="">Non</option><option value="1">Oui</option></select></div>
       </div>
       <div class="row-actions" style="margin-top:12px"><button class="primary" type="submit">Ajouter au pool</button></div>
@@ -417,6 +506,7 @@ marie.dupont@example.com;Marie;Dupont;import"></textarea>
       <div class="row-actions">
         <button class="sm" data-act="goto" data-tab="consent">Voir les preuves de consentement</button>
         ${state.sampleLink ? `<button class="sm" data-act="copy" data-copy="${state.sampleLink.url}">Ouvrir un lien de consentement</button>` : ''}
+        <a class="btn sm" href="/api/contacts.csv">Exporter la base (CSV)</a>
       </div>
       <div class="hr"></div>
       <div class="small muted">Les contacts sans base légale sont identifiés et exclus si la campagne exige un opt-in documenté.</div>
@@ -442,13 +532,24 @@ marie.dupont@example.com;Marie;Dupont;import"></textarea>
         <thead><tr><th>Contact</th><th>Coordonnées</th><th>Source</th><th>Base légale</th><th>Consentement</th><th>Actions</th></tr></thead>
         <tbody>${rows.map((c) => `<tr>
           <td><b>${esc(c.first_name || '—')} ${esc(c.last_name || '')}</b><div class="tiny muted">#${c.id}</div></td>
-          <td class="mono small">${esc(c.email || c.phone || '—')}</td>
+          <td class="mono small">${esc(c.email || '—')}<div class="tiny muted">${esc(c.phone || 'pas de numéro')}</div></td>
           <td class="small">${esc(c.source || '—')}</td>
           <td class="small">${esc(c.legal_basis || 'aucune')}</td>
           <td>${stateBadge(c)}</td>
-          <td><button class="sm danger" data-act="suppress-contact" data-id="${c.id}" ${c.suppressed ? 'disabled' : ''}>Désinscrire</button></td>
+          <td><div class="row-actions">
+            ${c.suppressed
+              ? `<button class="sm" data-act="restore-contact" data-id="${c.id}">Réintégrer</button>`
+              : `<button class="sm danger" data-act="suppress-contact" data-id="${c.id}">Désinscrire</button>`}
+          </div></td>
         </tr>`).join('') || '<tr><td colspan="6" class="muted">Aucun contact.</td></tr>'}</tbody>
       </table>
+    </div>
+    <div class="pager">
+      <span class="tiny muted">${rows.length ? `${state.contacts.offset + 1}–${state.contacts.offset + rows.length}` : '0'} sur ${fmt(state.contacts.total)}${state.contacts.query ? ` · recherche « ${esc(state.contacts.query)} »` : ''}${state.contacts.all !== state.contacts.total ? ` (base : ${fmt(state.contacts.all)})` : ''}</span>
+      <div class="row-actions">
+        <button class="sm" data-act="contacts-page" data-dir="-1" ${state.contacts.offset <= 0 ? 'disabled' : ''}>← Précédent</button>
+        <button class="sm" data-act="contacts-page" data-dir="1" ${state.contacts.offset + rows.length >= state.contacts.total ? 'disabled' : ''}>Suivant →</button>
+      </div>
     </div>
   </div>`;
 }
@@ -492,6 +593,19 @@ function renderConsent() {
     </div>
     <div class="hr"></div>
     <div class="small muted">Chaque preuve conserve : horodatage UTC, adresse IP, agent utilisateur, version et empreinte du texte affiché, identifiant du message et de la campagne, référence de formulaire. Un <b>retrait</b> de consentement est enregistré comme un nouvel événement (jamais une suppression de ligne).</div>
+    <details style="margin-top:12px">
+      <summary class="small muted" style="cursor:pointer">Modifier les textes affichés (crée une nouvelle version)</summary>
+      <form data-form="consent-texts" style="margin-top:12px">
+        <label class="fld">Texte n°1 — prise de connaissance</label>
+        <textarea name="context_text">${esc(t?.context.text || '')}</textarea>
+        <label class="fld">Texte n°2 — consentement partenaire</label>
+        <textarea name="partner_text">${esc(t?.partner.text || '')}</textarea>
+        <div class="row-actions" style="margin-top:12px">
+          <button class="primary sm" type="submit">Enregistrer et versionner</button>
+          <span class="tiny muted" style="align-self:center">Les versions actuelles : <code>${esc(t?.context.version || '')}</code>, <code>${esc(t?.partner.version || '')}</code></span>
+        </div>
+      </form>
+    </details>
   </div>
 
   <div class="card flush">
@@ -571,8 +685,12 @@ function renderSms() {
           <td class="small">${esc(c.name)}</td>
           <td><span class="b ${c.status === 'running' ? 'acc' : c.status === 'done' ? 'blue' : 'grey'}">${c.status}</span></td>
           <td class="num">${fmt(c.sent)}</td><td class="num">${fmt(c.leads)}</td>
-          <td>${c.status === 'draft' ? `<button class="sm primary" data-act="start" data-id="${c.id}">Lancer</button>` : ''}
-              ${c.status === 'running' ? `<button class="sm" data-act="pause" data-id="${c.id}">Pause</button>` : ''}</td>
+          <td><div class="row-actions">
+            ${c.status === 'draft' ? `<button class="sm primary" data-act="start" data-id="${c.id}">Lancer</button>` : ''}
+            ${c.status === 'running' ? `<button class="sm" data-act="pause" data-id="${c.id}">Pause</button>` : ''}
+            ${c.status === 'paused' ? `<button class="sm primary" data-act="resume" data-id="${c.id}">Reprendre</button>` : ''}
+            <button class="sm ghost" data-act="goto" data-tab="campaigns">Gérer</button>
+          </div></td>
         </tr>`).join('') || '<tr><td colspan="5" class="muted small">Aucune campagne SMS. Créez-en une depuis l’onglet Campagnes.</td></tr>'}</tbody>
       </table>
     </div>
@@ -678,9 +796,11 @@ function renderDeliverability() {
 /* -------------------------------- journal -------------------------------- */
 
 function renderJournal() {
-  const filters = [['all', 'Tout'], ['sent', 'Envois'], ['open', 'Ouvertures'], ['click', 'Clics'],
-    ['consent', 'Leads'], ['complaint', 'Plaintes'], ['unsub', 'Désinscriptions'], ['rotate', 'Rotations'], ['bounce', 'Bounces']];
-  const evs = state.eventFilter === 'all' ? state.events : state.events.filter((e) => e.type === state.eventFilter);
+  const filters = [['all', 'Tout'], ['sent', 'Envois'], ['delivered', 'Délivrés'], ['open', 'Ouvertures'], ['click', 'Clics'],
+    ['consent_link', 'Pages consentement'], ['consent', 'Leads'], ['complaint', 'Plaintes'], ['unsub', 'Désinscriptions'],
+    ['rotate', 'Rotations'], ['bounce', 'Bounces'], ['blocked', 'Bloqués']];
+  const channels = [['all', 'Tous canaux'], ['email', 'E-mail'], ['sms', 'SMS']];
+  const evs = state.events;
   return `
   <div class="card" style="margin-bottom:14px">
     <div class="sp">
@@ -688,6 +808,7 @@ function renderJournal() {
       <a class="btn sm" href="/api/leads.csv">Export preuves consentement</a>
     </div>
     <div class="chips">${filters.map(([k, l]) => `<span class="chip ${state.eventFilter === k ? 'on' : ''}" data-act="evfilter" data-filter="${k}">${l}</span>`).join('')}</div>
+    <div class="chips">${channels.map(([k, l]) => `<span class="chip ${state.eventChannel === k ? 'on' : ''}" data-act="evchannel" data-filter="${k}">${l}</span>`).join('')}</div>
     <div class="feed" style="max-height:620px">
       ${evs.map((ev) => {
         const meta = ev.meta ? JSON.parse(ev.meta) : null;
@@ -700,6 +821,85 @@ function renderJournal() {
         </div>`;
       }).join('') || '<div class="muted small">Aucun événement.</div>'}
     </div>
+    <div class="pager">
+      <span class="tiny muted">${fmt(evs.length)} affichés sur ${fmt(state.eventsTotal)} événements</span>
+      <div class="row-actions">
+        <button class="sm" data-act="events-more" ${evs.length >= state.eventsTotal ? 'disabled' : ''}>Charger plus</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* --------------------------------- compte -------------------------------- */
+
+function renderAccount() {
+  const a = state.account || {};
+  const isAdmin = a.role === 'admin';
+  return `
+  <div class="grid g2" style="margin-bottom:14px">
+    <div class="card">
+      <h3>Mon compte</h3>
+      <p class="sub">${esc(a.user || '—')} · rôle <b>${isAdmin ? 'administrateur' : 'consultation'}</b> · ${fmt(a.sessions)} session(s) active(s)</p>
+      <div class="small muted">Compte créé le ${dt(a.account?.created_at)} · dernière connexion ${dt(a.account?.last_login)}</div>
+      <div class="hr"></div>
+      <form data-form="password">
+        <label class="fld">Mot de passe actuel</label>
+        <input name="current" type="password" autocomplete="current-password" required>
+        <label class="fld">Nouveau mot de passe (8 caractères minimum)</label>
+        <input name="next" type="password" autocomplete="new-password" minlength="8" required>
+        <div class="row-actions" style="margin-top:12px"><button class="primary sm" type="submit">Changer le mot de passe</button></div>
+      </form>
+      <div class="tiny muted" style="margin-top:10px">Les autres sessions du compte sont invalidées immédiatement ; celle-ci reste active.</div>
+    </div>
+
+    <div class="card">
+      <h3>Exploitation</h3>
+      <p class="sub">Purge de conservation et déclencheur d'envoi.</p>
+      <form data-form="purge">
+        <label class="fld">Conserver les événements pendant (jours)</label>
+        <input name="days" type="number" value="180" min="7" max="3650">
+        <div class="row-actions" style="margin-top:12px"><button class="sm" type="submit">Purger maintenant</button></div>
+      </form>
+      <div class="hr"></div>
+      <div class="small muted">Déclencheur d'envoi pour planificateur externe :<br>
+        <code>GET /api/cron/pump</code> avec l'en-tête <code>Authorization: Bearer &lt;CRON_SECRET&gt;</code><br>
+        Sans <code>CRON_SECRET</code> défini, la route exige une session administrateur.</div>
+      <div class="row-actions" style="margin-top:10px">
+        <button class="sm ghost" data-act="copy" data-copy="${location.origin}/api/cron/pump">Ouvrir le point d'entrée</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card flush" style="margin-bottom:14px">
+    <div style="padding:16px 18px 6px"><h3>Utilisateurs</h3>
+      <p class="sub">${isAdmin ? 'Rôles : administrateur (tout) ou consultation (lecture seule).' : 'Seul un administrateur peut gérer les comptes.'}</p></div>
+    <table>
+      <thead><tr><th>Identifiant</th><th>Rôle</th><th>Créé le</th><th>Dernière connexion</th><th></th></tr></thead>
+      <tbody>${(state.users || []).map((u) => `<tr>
+        <td><b>${esc(u.username)}</b>${u.username === a.user ? ' <span class="tiny muted">(vous)</span>' : ''}</td>
+        <td><span class="b ${u.role === 'admin' ? 'acc' : 'blue'}">${u.role}</span></td>
+        <td class="small mono">${esc((u.created_at || '').slice(0, 10))}</td>
+        <td class="small mono">${u.last_login ? dt(u.last_login) : '—'}</td>
+        <td><div class="row-actions">
+          ${isAdmin ? `<button class="sm ghost" data-act="reset-user" data-id="${u.id}" data-name="${esc(u.username)}">Réinitialiser</button>` : ''}
+          ${isAdmin && u.username !== a.user ? `<button class="sm danger" data-act="delete-user" data-id="${u.id}">Supprimer</button>` : ''}
+        </div></td>
+      </tr>`).join('') || '<tr><td colspan="5" class="muted small">Aucun utilisateur listé.</td></tr>'}</tbody>
+    </table>
+    ${isAdmin ? `<div style="padding:14px 18px 18px">
+      <form data-form="user" class="form-grid">
+        <div><label class="fld">Identifiant</label><input name="username" placeholder="sophie.dpo" required></div>
+        <div><label class="fld">Mot de passe (8 min.)</label><input name="password" type="password" minlength="8" required></div>
+        <div><label class="fld">Rôle</label><select name="role"><option value="admin">Administrateur</option><option value="lecture">Consultation</option></select></div>
+        <div style="display:flex;align-items:flex-end"><button class="primary" type="submit">Créer le compte</button></div>
+      </form>
+    </div>` : ''}
+  </div>
+
+  <div class="note">
+    <b>Sécurité.</b> Mots de passe hachés avec scrypt (sel unique de 16 octets), sessions serveur en base,
+    cookie <code>HttpOnly</code>/<code>SameSite=Lax</code>, 8 tentatives par IP et par 5 minutes, en-têtes
+    <code>CSP</code>, <code>X-Frame-Options</code>, <code>nosniff</code> et HSTS en HTTPS.
   </div>`;
 }
 
@@ -708,7 +908,7 @@ function renderJournal() {
 const RENDER = {
   overview: renderOverview, campaigns: renderCampaigns, senders: renderSenders,
   contacts: renderContacts, consent: renderConsent, sms: renderSms,
-  deliverability: renderDeliverability, journal: renderJournal,
+  deliverability: renderDeliverability, journal: renderJournal, account: renderAccount,
 };
 
 function render() {
@@ -748,8 +948,79 @@ document.addEventListener('click', async (e) => {
 
   try {
     if (act === 'goto') { state.tab = el.dataset.tab; await refresh(); return; }
-    if (act === 'filter') { state.contactFilter = el.dataset.filter; await refresh(); return; }
-    if (act === 'evfilter') { state.eventFilter = el.dataset.filter; render(); return; }
+    if (act === 'filter') { state.contactFilter = el.dataset.filter; state.contactOffset = 0; await refresh(); return; }
+    if (act === 'evfilter') { state.eventFilter = el.dataset.filter; await refresh(); return; }
+    if (act === 'evchannel') { state.eventChannel = el.dataset.filter; await refresh(); return; }
+    if (act === 'events-more') {
+      const qs = new URLSearchParams({
+        limit: 200, offset: state.events.length,
+        type: state.eventFilter !== 'all' ? state.eventFilter : '',
+        channel: state.eventChannel !== 'all' ? state.eventChannel : '',
+      });
+      const r = await api(`/api/events?${qs}`);
+      state.events = [...state.events, ...(r.rows || [])];
+      state.eventsTotal = r.total || state.eventsTotal;
+      render(); return;
+    }
+    if (act === 'resolve-alert') {
+      await api(`/api/alerts/${id}/resolve`, { method: 'POST', body: {} });
+      toast('Alerte marquée comme traitée'); await refresh(); return;
+    }
+    if (act === 'contacts-page') {
+      const dir = Number(el.dataset.dir);
+      state.contactOffset = Math.max(0, state.contactOffset + dir * state.contactLimit);
+      await refresh(); return;
+    }
+    if (act === 'restore-contact') {
+      await api(`/api/contacts/${id}/restore`, { method: 'POST', body: {} });
+      toast('Contact réintégré dans la base active'); await refresh(); return;
+    }
+    if (act === 'campaign-detail') {
+      state.detail = await api(`/api/campaigns/${id}/stats`);
+      render(); return;
+    }
+    if (act === 'campaign-detail-close') { state.detail = null; render(); return; }
+    if (act === 'campaign-edit') {
+      const c = state.campaigns.find((x) => String(x.id) === String(id));
+      if (!c) return;
+      const rate = prompt('Débit (envois / minute)', c.rate_per_min);
+      if (rate === null) return;
+      const rotate = prompt('Rotation : envois avant bascule d’expéditeur', c.rotate_after);
+      if (rotate === null) return;
+      await api(`/api/campaigns/${id}`, { method: 'PATCH', body: { rate_per_min: Number(rate), rotate_after: Number(rotate) } });
+      toast('Cadence mise à jour'); await refresh(); return;
+    }
+    if (act === 'campaign-duplicate') {
+      await api(`/api/campaigns/${id}/duplicate`, { method: 'POST', body: {} });
+      toast('Campagne dupliquée en brouillon'); await refresh(); return;
+    }
+    if (act === 'campaign-delete') {
+      if (!confirm('Supprimer cette campagne et ses messages ?')) return;
+      await api(`/api/campaigns/${id}`, { method: 'DELETE' });
+      state.detail = null;
+      toast('Campagne supprimée'); await refresh(); return;
+    }
+    if (act === 'template-delete') {
+      if (!confirm('Supprimer ce modèle ?')) return;
+      await api(`/api/templates/${id}`, { method: 'DELETE' });
+      toast('Modèle supprimé'); await refresh(); return;
+    }
+    if (act === 'delete-user') {
+      if (!confirm('Supprimer ce compte ? Ses sessions seront fermées.')) return;
+      await api(`/api/users/${id}`, { method: 'DELETE' });
+      toast('Compte supprimé'); await refresh(); return;
+    }
+    if (act === 'reset-user') {
+      const pw = prompt(`Nouveau mot de passe pour « ${el.dataset.name} » (8 caractères minimum)`);
+      if (pw === null) return;
+      await api(`/api/users/${id}/password`, { method: 'POST', body: { password: pw } });
+      toast('Mot de passe réinitialisé'); await refresh(); return;
+    }
+    if (act === 'delete-sender') {
+      if (!confirm('Retirer cet expéditeur du pool ?')) return;
+      await api(`/api/senders/${id}`, { method: 'DELETE' });
+      toast('Expéditeur retiré'); await refresh(); return;
+    }
     if (act === 'start') { await api(`/api/campaigns/${id}/start`, { method: 'POST', body: {} }); toast('Campagne lancée — envois en cours'); await refresh(); return; }
     if (act === 'resume') { const r = await api(`/api/campaigns/${id}/resume`, { method: 'POST', body: {} }); toast(r.ok ? 'Reprise' : `Impossible : ${r.error}`, !r.ok); await refresh(); return; }
     if (act === 'pause') { await api(`/api/campaigns/${id}/pause`, { method: 'POST', body: {} }); toast('Campagne en pause'); await refresh(); return; }
@@ -835,6 +1106,47 @@ document.addEventListener('submit', async (e) => {
     }
     if (kind === 'search') {
       state.contactQuery = form.querySelector('input[name="q"]').value;
+      state.contactOffset = 0;
+      await refresh(); return;
+    }
+    if (kind === 'password') {
+      const fd = Object.fromEntries(new FormData(form));
+      const r = await api('/api/account/password', { method: 'POST', body: { current: fd.current, next: fd.next } });
+      if (r.ok) { form.reset(); toast('Mot de passe modifié'); }
+      await refresh(); return;
+    }
+    if (kind === 'user') {
+      const fd = Object.fromEntries(new FormData(form));
+      const r = await api('/api/users', { method: 'POST', body: { username: fd.username, password: fd.password, role: fd.role } });
+      if (r.ok) { form.reset(); toast('Compte créé'); }
+      await refresh(); return;
+    }
+    if (kind === 'purge') {
+      const fd = Object.fromEntries(new FormData(form));
+      const r = await api('/api/maintenance/purge', { method: 'POST', body: { days: Number(fd.days) } });
+      toast(`${r.events} événement(s), ${r.alerts} alerte(s), ${r.sessions} session(s) purgés (avant le ${r.cutoff.slice(0, 10)})`);
+      await refresh(); return;
+    }
+    if (kind === 'template') {
+      const fd = Object.fromEntries(new FormData(form));
+      await api('/api/templates', {
+        method: 'POST',
+        body: {
+          name: fd.name, channel: fd.channel, subject: fd.subject || null,
+          body_text: fd.body_text, body_html: fd.channel === 'email' ? `<p>${String(fd.body_text || '').replace(/\n/g, '<br>')}</p>` : null,
+          version: fd.version || 'v1',
+        },
+      });
+      toast('Modèle créé'); await refresh(); return;
+    }
+    if (kind === 'consent-texts') {
+      const fd = Object.fromEntries(new FormData(form));
+      const r = await api('/api/consent-texts', {
+        method: 'POST',
+        body: { context: { text: fd.context_text }, partner: { text: fd.partner_text } },
+      });
+      state.consentTexts = { texts: r.texts, hashes: r.hashes };
+      toast(`Textes mis à jour — versions ${r.texts.context.version} / ${r.texts.partner.version}`);
       await refresh(); return;
     }
   } catch (err) {

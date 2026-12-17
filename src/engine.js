@@ -84,6 +84,29 @@ async function advanceRotation(state, campaign) {
 /* ------------------------- cycle de vie -------------------------- */
 
 const COMPLAINT_ALERT_THRESHOLD = 0.001; // 0,1 % — seuil Google Postmaster / Microsoft SNDS
+const BOUNCE_ALERT_THRESHOLD = 0.03;      // 3 % de bounces durs → disjoncteur
+
+/* Disjoncteur : un taux de bounce dur anormal met la campagne en pause. */
+export async function checkBounceRate(campaignId) {
+  const s = await q.get(
+    `SELECT COUNT(*) AS sent,
+            SUM(CASE WHEN bounce_type = 'hard' THEN 1 ELSE 0 END) AS bounces
+     FROM messages WHERE campaign_id = ? AND sent_at IS NOT NULL`,
+    campaignId,
+  );
+  if (!s || Number(s.sent) < 40) return;
+  const rate = Number(s.bounces || 0) / Number(s.sent);
+  if (rate <= BOUNCE_ALERT_THRESHOLD) return;
+  const already = await q.get(
+    `SELECT id FROM alerts WHERE resolved = 0 AND title LIKE ? AND created_at > ?`,
+    `%bounce%campagne ${campaignId}%`, new Date(Date.now() - 3600000).toISOString(),
+  );
+  if (already) return;
+  const c = await q.get('SELECT name FROM campaigns WHERE id = ?', campaignId);
+  await raiseAlert('warning', `Taux de bounce dur ${(rate * 100).toFixed(2)} % — campagne ${campaignId}`,
+    `« ${c?.name} » : ${s.bounces} adresses invalides pour ${s.sent} envois (seuil 3 %). Campagne mise en pause : nettoyez la base avant de reprendre.`);
+  await pauseCampaign(campaignId, 'taux_de_bounce');
+}
 
 async function checkComplaintRate(campaignId) {
   const s = await q.get(
@@ -121,6 +144,7 @@ async function resolveDelivery(campaign, msg, contact) {
     if (hard) {
       const value = isEmail ? contact.email : contact.phone;
       if (value) await suppress(msg.channel, value, 'hard_bounce');
+      await checkBounceRate(campaign.id);
     }
     return;
   }
