@@ -1,9 +1,17 @@
 // Ops utility: probe Postgres endpoints (direct + Supabase shared pooler) from a
 // network with public IPv4 (e.g. GitHub Actions runners or Vercel builds).
-// Usage: DB_URLS='[["label","postgresql://..."], ...]' node scripts/db-probe.mjs
+// Usage: DB_URLS='label=postgresql://...' (one pair per line) node scripts/db-probe.mjs
 import pg from "pg";
 
-const candidates = JSON.parse(process.env.DB_URLS || "[]");
+const candidates = (process.env.DB_URLS || "")
+  .split("\n")
+  .map((line) => line.trim())
+  .filter(Boolean)
+  .map((line) => {
+    const idx = line.indexOf("=");
+    return [line.slice(0, idx), line.slice(idx + 1)];
+  })
+  .filter(([label, url]) => label && url);
 if (!candidates.length) {
   console.error("DB_URLS env var missing or empty");
   process.exit(2);
