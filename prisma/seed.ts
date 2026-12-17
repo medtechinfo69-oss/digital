@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is required to seed the database.");
-const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString, max: 2, ssl: { rejectUnauthorized: false }, prepareThreshold: 0 }) });
 async function main() {
   const email = (process.env.SEED_ADMIN_EMAIL || "admin@prospectassur.local").toLowerCase();
   if (process.env.NODE_ENV === "production" && !process.env.SEED_ADMIN_PASSWORD) throw new Error("SEED_ADMIN_PASSWORD must be set before seeding in production.");

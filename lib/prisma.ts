@@ -6,7 +6,11 @@ function getClient() {
   if (!globalForPrisma.prisma) {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error("DATABASE_URL is not configured.");
-    globalForPrisma.prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+    // Serverless-safe pool (Supabase guidance): tiny pool, TLS without CA pinning,
+    // no named prepared statements (works with the shared pooler in either mode).
+    globalForPrisma.prisma = new PrismaClient({
+      adapter: new PrismaPg({ connectionString, max: 2, connectionTimeoutMillis: 10_000, ssl: { rejectUnauthorized: false }, prepareThreshold: 0 }),
+    });
   }
   return globalForPrisma.prisma;
 }
