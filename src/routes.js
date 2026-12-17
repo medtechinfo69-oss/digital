@@ -206,7 +206,7 @@ a{color:var(--acc2)}code{background:#0a1526;padding:2px 6px;border-radius:6px;fo
 .kv{display:grid;grid-template-columns:150px 1fr;gap:6px 12px;font-size:13px;margin-top:8px}
 .kv div:nth-child(odd){color:var(--muted)}
 </style></head><body><div class="wrap">${inner}
-<p class="muted" style="margin-top:24px">Prototype localhost — page publique du parcours prospect. Aucune donnée n'est transmise à un tiers.</p>
+<p class="muted" style="margin-top:24px">Prototype — page publique du parcours prospect. Aucune donnée n'est transmise à un tiers.</p>
 </div></body></html>`;
 
 export function consentPage(token) {

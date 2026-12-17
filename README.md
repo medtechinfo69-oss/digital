@@ -79,7 +79,14 @@ Transport `mock` par défaut ; un seul rôle (pas de multi-tenant) ; SQLite au l
 
 ---
 
-## Version en ligne (Vercel)
+## Version en ligne
+
+**https://delivra-mu.vercel.app**
+
+Projet Vercel : `delivra` (dépôt `medtechinfo69-oss/digital`, branche `arena/43b9c700-digital`).
+En ligne, l'état est éphémère (base SQLite dans `/tmp`, réinitialisée à froid) : la démo est complète mais non persistante.
+
+## Déploiement Vercel (pour reproduction)
 
 Le même code tourne en serverless : `api/index.js` + `vercel.json` (réécritures) + `src/web.js` (interface pré-inlinée, générée par `npm run build`).
 
