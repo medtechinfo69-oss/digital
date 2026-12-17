@@ -1,0 +1,26 @@
+{
+  "name": "delivra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Campagnes e-mail/SMS, rotation d'expediteurs, consentement horodate et KPI de deliverabilite (SQLite en local, PostgreSQL en production)",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "build": "node scripts/build-web.mjs && node scripts/vercel-selftest.mjs",
+    "seed": "node src/seed.js --fresh",
+    "smoke": "node scripts/smoke.js",
+    "package:local": "bash scripts/package-local.sh",
+    "selftest:vercel": "node scripts/vercel-selftest.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "@electric-sql/pglite": "^0.6.3"
+  },
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Delivra — campagnes e-mail & SMS, consentement et délivrabilité</title>
+<link rel="stylesheet" href="/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2334d399'/><text x='50' y='70' font-size='62' font-family='sans-serif' font-weight='bold' text-anchor='middle' fill='%2304140e'>D</text></svg>">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="logo">D</div>
+      <div>Delivra<small>E-mailing &amp; SMS à l'échelle, sous contrôle RGPD</small></div>
+    </div>
+    <div class="top-right" id="topPills">
+      <a class="pill ghost" href="/api/logout" title="Fermer la session">Déconnexion</a>
+    </div>
+  </header>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="overview" class="on">Vue d'ensemble</button>
+    <button data-tab="campaigns">Campagnes</button>
+    <button data-tab="senders">Expéditeurs &amp; rotation</button>
+    <button data-tab="contacts">Contacts</button>
+    <button data-tab="consent">Consentements</button>
+    <button data-tab="sms">SMS</button>
+    <button data-tab="deliverability">Délivrabilité</button>
+    <button data-tab="journal">Journal</button>
+  </nav>
+
+  <main id="main"></main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>
