@@ -5,6 +5,7 @@ import { extname, join, normalize } from 'node:path';
 
 import { catchUp, runningCampaigns } from './engine.js';
 import { q } from './db.js';
+import { runSelfCheck } from './selfcheck.js';
 import {
   AUTH_ENABLED, closeSession, checkCredentials, clearLoginFailures, currentSession,
   loginPage, loginThrottled, noteLoginFailure, openSession, requireSession,
@@ -117,13 +118,14 @@ const PUBLIC_PREFIX = ['/c/', '/u/', '/t/', '/login', '/favicon', '/logo', '/app
 async function handleCronRoute(req, res, pathname, url) {
   if (pathname !== '/api/cron/pump' || !['GET', 'POST'].includes(req.method)) return null;
   const secret = process.env.CRON_SECRET || '';
-  if (secret) {
-    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const provided = bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
-    if (provided !== secret) return json(res, 401, { error: 'jeton_invalide' });
-  } else {
+  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const provided = bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
+  const byToken = Boolean(secret) && provided === secret;
+  if (!byToken) {
+    // repli : une session administrateur peut toujours déclencher le moteur
     const session = await currentSession(req);
-    if (!session) return json(res, 401, { error: 'authentification_requise' });
+    if (!session) return json(res, 401, { error: secret ? 'jeton_invalide' : 'authentification_requise' });
+    if (session.role !== 'admin') return json(res, 403, { error: 'role_insuffisant' });
   }
   await catchUp();
   // ménage quotidien : événements anciens, alertes traitées, sessions expirées
@@ -204,6 +206,85 @@ function securityHeaders(req, res) {
   }
 }
 
+/* Appel interne : rejoue une requête à travers le routeur réel, sans réseau.
+   Utilisé par le diagnostic de production (/api/selfcheck). */
+function internalCall(method, path, { body = null, cookie = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body ? [Buffer.from(JSON.stringify(body))] : [];
+    const request = {
+      url: path,
+      method,
+      headers: {
+        host: 'selfcheck.internal',
+        accept: 'application/json',
+        ...(body ? { 'content-type': 'application/json' } : {}),
+        ...(cookie ? { cookie } : {}),
+      },
+      socket: { remoteAddress: '127.0.0.1' },
+      [Symbol.asyncIterator]: async function* iterator() { for (const chunk of payload) yield chunk; },
+    };
+    const chunks = [];
+    const response = {
+      statusCode: 200,
+      headers: {},
+      setHeader(key, value) { this.headers[String(key).toLowerCase()] = value; return this; },
+      getHeader(key) { return this.headers[String(key).toLowerCase()]; },
+      writeHead(code, headers = {}) {
+        this.statusCode = code;
+        for (const [key, value] of Object.entries(headers)) this.headers[String(key).toLowerCase()] = value;
+        return this;
+      },
+      end(chunk) {
+        if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk));
+        const text = chunks.join('');
+        let data = null;
+        try { data = JSON.parse(text); } catch { data = null; }
+        resolve({ status: this.statusCode, headers: this.headers, text, data });
+      },
+      on() {}, once() {}, removeListener() {},
+    };
+    Promise.resolve(handleRequest(request, response, {})).catch(reject);
+  });
+}
+
+/* Diagnostic de production : protégé par le jeton d'exploitation (CRON_SECRET)
+   ou par une session administrateur. Exécute le parcours de chaque menu sur la
+   base réellement configurée, puis nettoie ses écritures. */
+let selfCheckRunning = false;
+
+async function handleSelfCheckRoute(req, res, pathname, url) {
+  if (pathname !== '/api/selfcheck' || !['GET', 'POST'].includes(req.method)) return null;
+  const secret = String(process.env.CRON_SECRET || '');
+  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+  const provided = bearer || url.searchParams.get('key') || String(req.headers['x-cron-secret'] || '');
+  let cookie = '';
+  let temporarySid = null;
+
+  if (secret && provided === secret) {
+    const { sid, header } = await openSession({ headers: {} }, 'admin');
+    temporarySid = sid;
+    cookie = header.split(';')[0];
+  } else {
+    const session = await currentSession(req);
+    if (!session) return json(res, 401, { error: 'authentification_requise' });
+    if (session.role !== 'admin') return json(res, 403, { error: 'role_insuffisant', detail: 'Diagnostic réservé aux administrateurs.' });
+    cookie = String(req.headers.cookie || '');
+  }
+
+  if (selfCheckRunning) return json(res, 429, { error: 'diagnostic_en_cours' });
+  selfCheckRunning = true;
+  try {
+    const report = await runSelfCheck(internalCall, { cookie, secret });
+    return json(res, 200, report);
+  } catch (err) {
+    console.error('[selfcheck]', err);
+    return json(res, 500, { ok: false, error: 'diagnostic_echoue', detail: String(err?.message || err) });
+  } finally {
+    selfCheckRunning = false;
+    if (temporarySid) await q.run('DELETE FROM sessions WHERE id = ?', temporarySid);
+  }
+}
+
 export async function handleRequest(req, res, opts = {}) {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname;
@@ -212,6 +293,9 @@ export async function handleRequest(req, res, opts = {}) {
   try {
     // rattrapage des envois planifiés (indispensable hors processus long-lived)
     if (req.method !== 'OPTIONS') await catchUp();
+
+    const selfCheckResponse = await handleSelfCheckRoute(req, res, pathname, url);
+    if (selfCheckResponse !== null) return selfCheckResponse;
 
     const cronResponse = await handleCronRoute(req, res, pathname, url);
     if (cronResponse !== null) return cronResponse;

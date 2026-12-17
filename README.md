@@ -1,19 +1,40 @@
 # Delivra — campagnes e-mail & SMS
 
-Application (Node ≥ 22.5, sans framework) pour **campagnes e-mail/SMS en volume**, **rotation des expéditeurs**, **recueil de consentement horodaté** et **KPI de délivrabilité**. Même code en local (SQLite) et en production (PostgreSQL/Supabase + Vercel).
+Application (Node ≥ 22.5, sans framework) pour **campagnes e-mail/SMS en volume**, **rotation des expéditeurs**, **recueil de consentement horodaté** et **KPI de délivrabilité**.
+
+**L'application tourne en production sur Vercel** — https://delivra-mu.vercel.app — avec PostgreSQL hébergé (Supabase, schéma `delivra`), planificateur Vercel Cron et diagnostic intégré. Aucun serveur local n'est nécessaire à l'usage.
 
 > Étude de faisabilité complète, architecture cible et estimation des délais : **[`docs/ETUDE-FEASIBILITE.md`](docs/ETUDE-FEASIBILITE.md)**.
 
-## Démarrage
+## Démarrage (production)
+
+Rien à installer : ouvrez **https://delivra-mu.vercel.app** et connectez-vous.
+
+| | |
+|---|---|
+| Identifiant | `admin` |
+| Mot de passe | `Delivra-Prod-2026` (variable `ADMIN_PASSWORD` du projet Vercel) |
+| Base | PostgreSQL Supabase, schéma `delivra` — données persistantes |
+| Interface | onglet **Compte → Diagnostic de production** : parcours complet des 9 menus |
+
+Tous les menus sont opérationnels : campagnes, modèles, expéditeurs, contacts, consentements, SMS, délivrabilité, journal, comptes.
+
+### Diagnostic de production
 
 ```bash
-node server.js        # → http://localhost:3000
+BASE_URL=https://delivra-mu.vercel.app CRON_SECRET=… node scripts/selfcheck.mjs
+# ou : HTTP GET /api/selfcheck?key=<CRON_SECRET>
 ```
 
-Aucun `npm install` : le serveur HTTP, SQLite (`node:sqlite`), le client SMTP et le front sont écrits sans dépendance (le pilote `pg` n'est chargé que si `DATABASE_URL` est défini).
+Le diagnostic rejoue le parcours complet de chaque menu **sur la base réelle** (création, envoi,
+consentement, rôles, journal), vérifie 13 contrôles, puis **supprime ses écritures**. Il est aussi
+disponible en un clic dans l'onglet Compte.
 
-**Connexion** : `http://localhost:3000` redirige vers `/login`.
-Identifiants par défaut : **`admin` / `delivra2026`** (à remplacer via `ADMIN_PASSWORD`).
+### Harnais de test (développement)
+
+`node server.js` ne sert plus qu'à faire tourner les tests automatisés en local (SQLite) :
+`npm test` lance le contrat d'interface, 27 tests de fumée et 67 tests de parcours. Ce mode n'est
+**pas** la cible d'exploitation et n'est pas utilisé en production.
 
 Variables utiles :
 
@@ -31,6 +52,9 @@ Variables utiles :
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | — | relais SMTP réel (port 465 = TLS implicite) |
 | `SMTP_TLS` | `1` | `0` pour désactiver STARTTLS (test local) |
 | `SMS_PROVIDER` | `mock` | `mock`, `twilio`, `http` |
+| `CRON_SECRET` | — | jeton du planificateur (`/api/cron/pump`) et du diagnostic (`/api/selfcheck`) |
+| `RETENTION_DAYS` | `180` | purge automatique des événements au-delà de cette durée |
+| `ADMIN_PASSWORD_RESET` | — | `1` réapplique `ADMIN_PASSWORD` au compte administrateur (secours) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` | — | envoi SMS réel |
 
 En mode `mock`, **aucun message ne part réellement** : tout le cycle de vie (délivrance, ouverture, clic, plainte, désinscription) est simulé par le moteur pour rendre les KPI observables.
@@ -69,6 +93,7 @@ GET  /api/users  POST  DELETE       comptes et rôles (administrateur)
 GET  /api/account  POST /api/account/password
 POST /api/maintenance/purge         purge de conservation
 GET  /api/cron/pump                 déclencheur d'envoi + purge planifiée
+GET  /api/selfcheck                 diagnostic complet (9 menus, sans effet)
 GET  /api/contacts.csv              export de la base
 GET  /api/senders   POST /api/senders   PATCH /api/senders/:id
 GET  /api/contacts?q=&filter=       import : POST /api/contacts/import {csv}
@@ -116,7 +141,8 @@ Le premier compte administrateur est créé au démarrage depuis `ADMIN_USER` / 
 
 ## Exploitation
 
-- **Déclencheur d'envoi** : `GET /api/cron/pump` (en-tête `Authorization: Bearer <CRON_SECRET>`) pour un planificateur externe ; sans secret défini, la route exige une session administrateur. Il exécute aussi la **purge de conservation** (`RETENTION_DAYS`, défaut 180 jours).
+- **Déclencheur d'envoi** : `GET /api/cron/pump` (en-tête `Authorization: Bearer <CRON_SECRET>`), appelé par **Vercel Cron** (`vercel.json`, `0 6 * * *`) et après chaque requête (`catchUp`). Il exécute aussi la **purge de conservation** (`RETENTION_DAYS`, 180 jours). Une session administrateur peut également le déclencher.
+- **Diagnostic** : `GET /api/selfcheck` (jeton ou session admin) — 13 contrôles sur la base réelle, sans laisser de trace.
 - **Purge manuelle** : onglet Compte → « Purger maintenant » (événements anciens, alertes traitées, sessions expirées).
 - **Tests** : `npm test` (contrat interface ↔ serveur, 27 tests de fumée, 67 tests de parcours complet), `npm run test:load` (charge synthétique).
 
@@ -149,12 +175,18 @@ Le même code tourne en serverless : `api/index.js` + `vercel.json` (réécritur
 npx vercel --prod        # depuis la racine du dépôt
 ```
 
-Variables à définir sur le projet Vercel : `DATABASE_URL` (pooler Supabase, port 5432 ou 6543, `sslmode=require`), `DB_SCHEMA`, `ADMIN_PASSWORD`, `BASE_URL`.
-Sans `DATABASE_URL`, la fonction retombe sur SQLite `/tmp` : l'application répond mais l'état est éphémère.
+Variables à définir sur le projet Vercel :
 
-## Archive locale
+| Variable | Valeur |
+|---|---|
+| `DATABASE_URL` | pooler Supabase (`sslmode=require`) — secret |
+| `DB_SCHEMA` | `delivra` |
+| `ADMIN_USER` / `ADMIN_PASSWORD` | compte administrateur — secret |
+| `BASE_URL` | `https://delivra-mu.vercel.app` |
+| `CRON_SECRET` | jeton du planificateur et du diagnostic — secret |
+| `RETENTION_DAYS` | `180` |
+| `MAIL_TRANSPORT` / `SMS_PROVIDER` | `mock` (transports réels à brancher) |
 
-```bash
-bash scripts/package-local.sh      # génère delivra-local.zip
-unzip delivra-local.zip -d delivra && cd delivra && node server.js
-```
+Sans `DATABASE_URL`, la fonction retombe sur SQLite `/tmp` : l'application répond mais l'état est
+éphémère — c'est un filet de sécurité, pas un mode d'exploitation. `/api/health` le signale
+(`storage.persistent: false`).

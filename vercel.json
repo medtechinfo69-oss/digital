@@ -1,13 +1,37 @@
 {
   "version": 2,
   "builds": [
-    { "src": "api/index.js", "use": "@vercel/node" }
+    {
+      "src": "api/index.js",
+      "use": "@vercel/node"
+    }
   ],
   "routes": [
-    { "src": "/api/(.*)", "dest": "/api/index.js?__p=/api/$1" },
-    { "src": "/c/(.*)", "dest": "/api/index.js?__p=/c/$1" },
-    { "src": "/u/(.*)", "dest": "/api/index.js?__p=/u/$1" },
-    { "src": "/t/(.*)", "dest": "/api/index.js?__p=/t/$1" },
-    { "src": "/(.*)", "dest": "/api/index.js?__p=/$1" }
+    {
+      "src": "/api/(.*)",
+      "dest": "/api/index.js?__p=/api/$1"
+    },
+    {
+      "src": "/c/(.*)",
+      "dest": "/api/index.js?__p=/c/$1"
+    },
+    {
+      "src": "/u/(.*)",
+      "dest": "/api/index.js?__p=/u/$1"
+    },
+    {
+      "src": "/t/(.*)",
+      "dest": "/api/index.js?__p=/t/$1"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/api/index.js?__p=/$1"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/pump",
+      "schedule": "0 6 * * *"
+    }
   ]
 }

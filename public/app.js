@@ -896,10 +896,55 @@ function renderAccount() {
     </div>` : ''}
   </div>
 
+  <div class="card" style="margin-bottom:14px">
+    <div class="sp">
+      <div>
+        <h3>Diagnostic de production</h3>
+        <p class="sub" style="margin:0">Rejoue le parcours complet des neuf menus sur la base réellement configurée
+        (envoi réel, consentement, comptes, journal), puis supprime ses écritures.</p>
+      </div>
+      <button class="primary" data-act="run-selfcheck">${state.selfcheckBusy ? 'Diagnostic en cours…' : 'Lancer le diagnostic'}</button>
+    </div>
+    ${renderSelfCheck()}
+  </div>
+
   <div class="note">
     <b>Sécurité.</b> Mots de passe hachés avec scrypt (sel unique de 16 octets), sessions serveur en base,
     cookie <code>HttpOnly</code>/<code>SameSite=Lax</code>, 8 tentatives par IP et par 5 minutes, en-têtes
     <code>CSP</code>, <code>X-Frame-Options</code>, <code>nosniff</code> et HSTS en HTTPS.
+  </div>`;
+}
+
+/* --------------------------- diagnostic de production -------------------- */
+
+function renderSelfCheck() {
+  const r = state.selfcheck;
+  if (!r) return '';
+  const cfg = r.config || {};
+  const rows = (r.checks || []).map((c) => `<tr>
+    <td><span class="b ${c.ok ? 'acc' : 'bad'}">${c.ok ? 'OK' : 'ÉCHEC'}</span></td>
+    <td><b>${esc(c.menu)}</b></td>
+    <td class="small">${esc(c.label)}</td>
+    <td class="small muted">${esc(String(c.detail ?? ''))}</td>
+    <td class="num small mono">${fmt(c.ms)} ms</td>
+  </tr>`).join('');
+  return `
+  <div class="hr"></div>
+  <div class="grid g4" style="margin-bottom:12px">
+    <div class="card kpi ${r.ok ? 'ok' : 'bad'}"><div class="l">Résultat</div><div class="v">${r.ok ? 'Conforme' : 'À corriger'}</div><div class="d">${r.passed}/${r.passed + r.failed} contrôles</div></div>
+    <div class="card kpi info"><div class="l">Menus vérifiés</div><div class="v">${r.menus}</div><div class="d">parcours complet</div></div>
+    <div class="card kpi"><div class="l">Durée</div><div class="v">${fmt(r.ms)} ms</div><div class="d">${dt(r.ts)}</div></div>
+    <div class="card kpi"><div class="l">Base</div><div class="v" style="font-size:16px">${esc(cfg.base || r.storage?.driver || '—')}</div><div class="d">${esc(cfg.schema || '')}${r.storage?.persistent ? ' · persistante' : ''}</div></div>
+  </div>
+  <div class="tbl-scroll" style="max-height:340px">
+    <table><thead><tr><th>État</th><th>Menu</th><th>Contrôle</th><th>Détail</th><th class="num">Durée</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+  </div>
+  <div class="tiny muted" style="margin-top:10px">
+    Plateforme : ${esc(cfg.plateforme || '—')}${cfg.region ? ` (${esc(cfg.region)})` : ''} ·
+    expéditions : ${esc(cfg.expeditions?.email || 'mock')} / ${esc(cfg.expeditions?.sms || 'mock')} ·
+    conservation : ${fmt(cfg.conservation_jours)} j ·
+    planificateur : ${esc(cfg.planificateur || '—')}${cfg.url_publique ? ` · ${esc(cfg.url_publique)}` : ''}
   </div>`;
 }
 
@@ -1059,6 +1104,21 @@ document.addEventListener('click', async (e) => {
     if (act === 'fill-example') {
       const ta = $('[data-form="import"] textarea');
       ta.value = 'email;prenom;nom;source\nsarah.benali@example.com;Sarah;Benali;import\nmarc.leroy@example.net;Marc;Leroy;formulaire\nyasmine.trabelsi@example.com;Yasmine;Trabelsi;partenaire';
+      return;
+    }
+    if (act === 'run-selfcheck') {
+      state.selfcheckBusy = true;
+      render();
+      try {
+        const report = await api('/api/selfcheck');
+        state.selfcheck = report;
+        toast(report.ok
+          ? `Diagnostic conforme — ${report.passed} contrôles, ${report.menus} menus (${report.ms} ms)`
+          : `Diagnostic : ${report.failed} contrôle(s) en échec`, !report.ok);
+      } finally {
+        state.selfcheckBusy = false;
+        render();
+      }
       return;
     }
     if (act === 'reset') {

@@ -25,6 +25,10 @@ for (const m of app.matchAll(/href="(\/api\/[^"]+)"/g)) used.add(m[1].split('?')
 /* routes déclarées côté serveur (préfixe des handlers) */
 const handled = new Set([...routes.matchAll(/route === '([^']+)'/g)].map((m) => m[1]));
 
+/* routes spéciales traitées directement dans le routeur (HTTP simulé, cron…) */
+const special = new Set([...http.matchAll(/pathname\s*(?:===|!==)\s*'([^']+)'/g)].map((m) => m[1]));
+for (const s of special) handled.add(s);
+
 const match = (path) => patterns.find(({ path: p }) => {
   const a = p.split('/');
   const b = path.split('/');
@@ -34,6 +38,7 @@ const match = (path) => patterns.find(({ path: p }) => {
 
 const problems = [];
 for (const path of used) {
+  if (special.has(path)) continue; // route gérée par un gestionnaire dédié du routeur
   const route = match(path);
   if (!route) problems.push(`route absente du routeur : ${path}`);
   else if (!handled.has(route.path)) problems.push(`route déclarée mais non traitée : ${path}`);
