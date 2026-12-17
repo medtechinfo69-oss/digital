@@ -441,22 +441,28 @@ export async function startCampaign(campaignId) {
   if (Number(existing.n) && !Number(queued.n)) return { ok: false, error: 'rien_a_envoyer' };
 
   if (!Number(existing.n)) {
+    // Préparation en lot : une seule requête par 500 messages et par 500 événements.
+    // Indispensable en production (PostgreSQL distant) : sans cela, 240 contacts
+    // coûtent ~700 allers-retours et le lancement prend plusieurs minutes.
     const contacts = await q.all('SELECT * FROM contacts ORDER BY id');
-    let count = 0, filtered = 0;
+    const suppressed = new Set(
+      (await q.all('SELECT channel, value FROM suppression')).map((r) => `${r.channel}:${r.value}`),
+    );
+    let filtered = 0;
+    const rows = [];
     for (const c of contacts) {
       const value = campaign.channel === 'email' ? c.email : c.phone;
       if (!value) continue;
       if (campaign.require_consent && !(campaign.channel === 'email' ? c.email_optin : c.phone_optin)) { filtered++; continue; }
-      if (c.suppressed || await isSuppressed(campaign.channel, value)) { filtered++; continue; }
-      const token = randomBytes(12).toString('base64url');
-      await q.run(
-        `INSERT INTO messages (campaign_id,contact_id,channel,token,status,created_at) VALUES (?,?,?,?,'queued',?)`,
-        campaignId, c.id, campaign.channel, token, now(),
-      );
-      await logEvent('queued', { channel: campaign.channel, campaignId, contactId: c.id });
-      count++;
+      if (c.suppressed || suppressed.has(`${campaign.channel}:${value}`)) { filtered++; continue; }
+      rows.push({ contactId: c.id, token: randomBytes(12).toString('base64url') });
     }
-    if (!count) return { ok: false, error: 'aucun_destinataire_eligible', filtered };
+    if (!rows.length) return { ok: false, error: 'aucun_destinataire_eligible', filtered };
+    const created = now();
+    await q.insertMany('messages', ['campaign_id', 'contact_id', 'channel', 'token', 'status', 'created_at'],
+      rows.map((r) => [campaignId, r.contactId, campaign.channel, r.token, 'queued', created]));
+    await q.insertMany('events', ['type', 'channel', 'campaign_id', 'contact_id', 'created_at'],
+      rows.map((r) => ['queued', campaign.channel, campaignId, r.contactId, created]));
   }
 
   await q.run("UPDATE campaigns SET status='running', started_at = COALESCE(started_at, ?) WHERE id=?", now(), campaignId);
