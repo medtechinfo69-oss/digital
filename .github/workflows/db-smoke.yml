@@ -1,0 +1,47 @@
+name: db-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Deployed application URL"
+        required: true
+        default: "https://prospectassur.vercel.app"
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install probe driver
+        run: npm install --no-save pg
+      - name: Probe database endpoints
+        env:
+          DB_URLS: ${{ secrets.DB_URLS_PROBE }}
+        run: node scripts/db-probe.mjs
+      - name: End-to-end login against deployed app
+        env:
+          APP_URL: ${{ inputs.app_url }}
+          ADMIN_EMAIL: ${{ secrets.APP_ADMIN_EMAIL }}
+          ADMIN_PASSWORD: ${{ secrets.APP_ADMIN_PASSWORD }}
+        run: |
+          set -e
+          curl -sS -c /tmp/cookies.txt "$APP_URL/login" -o /tmp/login.html
+          ACTION_ID=$(grep -oE '\$ACTION_ID_[a-f0-9]+' /tmp/login.html | head -1)
+          echo "action: ${ACTION_ID:-<none>}"
+          curl -sS -b /tmp/cookies.txt -c /tmp/cookies.txt -X POST "$APP_URL/login" \
+            -F "email=$ADMIN_EMAIL" \
+            -F "password=$ADMIN_PASSWORD" \
+            -F "${ACTION_ID}=" \
+            -o /tmp/login-post.html -w "login_post_status=%{http_code}\n"
+          if grep -q "prospectassur_session" /tmp/cookies.txt; then
+            echo "login: OK (session cookie set)"
+          else
+            echo "login: FAIL (no session cookie)"
+            exit 1
+          fi
+          curl -sS -b /tmp/cookies.txt "$APP_URL/dashboard" -o /tmp/dash.html -w "dashboard_status=%{http_code}\n"
+          grep -q "prospectassur\|ProspectAssur" /tmp/dash.html && echo "dashboard: OK"
