@@ -149,6 +149,21 @@ Le premier compte administrateur est créé au démarrage depuis `ADMIN_USER` / 
 
 Mesures locales (SQLite, 300 requêtes, 10 en parallèle, 0 erreur) : KPI 654 req/s (p95 27 ms) · journal 1 351 req/s · contacts 1 389 req/s · écritures 1 829 req/s.
 
+## Performances et choix d'hébergement
+
+Le plan Vercel Hobby exécute les fonctions dans **une seule région, `iad1` (Washington)**, alors que
+la base Supabase est hébergée en **`eu-central-1` (Francfort)**. Chaque requête SQL paie donc un
+aller-retour transatlantique (~130 ms) : l'interface reste fluide, mais une action qui enchaîne
+plusieurs écritures est plus lente qu'en local. Deux corrections possibles, sans toucher au code :
+
+1. passer le projet Vercel en **Pro** et fixer la région des fonctions sur `fra1` ;
+2. ou créer la base Supabase en **`us-east-1`**.
+
+Les traitements volumineux ont été optimisés pour rester rapides malgré cela : le lancement d'une
+campagne insère désormais 500 messages et 500 événements **par requête** (≈ 4 allers-retours pour
+240 contacts, contre ≈ 700 auparavant), et le diagnostic complet des neuf menus tient en ~4 s de
+travail effectif (10 à 30 s avec la latence réseau).
+
 ## Limites
 
 Transport `mock` par défaut (aucun message ne part réellement) ; une seule organisation par instance (pas de multi-tenant) ; pas de webhooks fournisseurs réels ; simulations probabilistes des ouvertures/clics ; pas de double authentification ; charge mesurée sur une instance locale, pas en serverless. Voir § 11 de l'étude.
