@@ -2,7 +2,7 @@
   "name": "delivra",
   "version": "0.1.0",
   "private": true,
-  "description": "Prototype localhost : campagnes e-mail/SMS, rotation d'expediteurs, recueil de consentement horodate et KPI de deliverabilite",
+  "description": "Campagnes e-mail/SMS, rotation d'expediteurs, consentement horodate et KPI de deliverabilite (SQLite en local, PostgreSQL en production)",
   "type": "module",
   "engines": {
     "node": ">=22"
