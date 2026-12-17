@@ -13,11 +13,13 @@ const PGLITE = 'pglite';
 let driver = null;
 let dialectName = SQLITE;
 const initLog = [];
+const sequenceInfo = {};
 
 export const storageInfo = () => ({
   driver: dialectName,
   persistent: dialectName !== SQLITE,
   detail: initLog.slice(-6),
+  ...(Object.keys(sequenceInfo).length ? { sequences: { ...sequenceInfo } } : {}),
 });
 
 /* ---------------------------- traduction SQL ---------------------------- */
@@ -366,6 +368,9 @@ export async function initDb({ seed } = {}) {
   }
 
   await driver.raw(schemaFor(dialectName === SQLITE ? SQLITE : 'pg'));
+  // auto-réparation : les séquences PostgreSQL doivent dépasser les identifiants
+  // déjà présents (jeu de démonstration inséré avec des identifiants explicites).
+  if (dialectName !== SQLITE) await syncSequences(['contacts', 'messages']);
   if (seed) {
     // Verrou coopératif : un seul démarrage à froid effectue l'amorçage,
     // même si plusieurs instances serverless démarrent en parallèle.
@@ -434,8 +439,9 @@ async function syncSequences(tables) {
   if (!driver || driver.kind === SQLITE) return;
   for (const t of tables) {
     try {
-      await driver.row(`SELECT setval(pg_get_serial_sequence('${t}', 'id'),
+      const row = await driver.row(`SELECT setval(pg_get_serial_sequence('${t}', 'id'),
         GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${t}), 1), true) AS v`);
+      sequenceInfo[t] = Number(row?.v);
     } catch (err) {
       console.error('[db] séquence non synchronisée', t, err.message);
     }
