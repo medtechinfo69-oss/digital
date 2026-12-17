@@ -76,3 +76,22 @@ Transport `mock` par défaut ; un seul rôle (pas de multi-tenant) ; SQLite au l
 ## Documentation
 
 - `docs/ETUDE-FEASIBILITE.md` — faisabilité, architecture, planning, coûts, risques juridiques.
+
+---
+
+## Version en ligne (Vercel)
+
+Le même code tourne en serverless : `api/index.js` + `vercel.json` (réécritures) + `src/web.js` (interface pré-inlinée, générée par `npm run build`).
+
+```bash
+npx vercel --prod        # depuis la racine du dépôt
+```
+
+Différence assumée en ligne : le disque de la fonction est éphémère, la base SQLite est donc créée dans `/tmp` et **réinitialisée à froid** (comportement serverless). Pour un état persistant : la version locale, ou brancher PostgreSQL (voir § 8.2 de l'étude).
+
+## Archive locale
+
+```bash
+bash scripts/package-local.sh      # génère delivra-local.zip
+unzip delivra-local.zip -d delivra && cd delivra && node server.js
+```

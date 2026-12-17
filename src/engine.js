@@ -337,18 +337,39 @@ async function sendOne(campaign, state) {
   return true;
 }
 
-function tick(campaignId) {
+function ensureState(campaignId) {
+  let state = runs.get(campaignId);
+  if (state) return state;
+  state = {
+    tick: null, cursor: -1, currentSenderId: null, countInRotation: 0,
+    sentPerSender: {}, sent: 0, debt: 0, lastTick: Date.now(), pumping: false,
+  };
+  runs.set(campaignId, state);
+  // en local (processus long) on cadence par intervalle ; en serverless, c'est
+  // catchUp() appelé à chaque requête qui fournit le crédit d'envoi.
+  if (process.env.VERCEL !== '1') {
+    state.tick = setInterval(() => {
+      const st = runs.get(campaignId);
+      if (!st) return;
+      const c = q.get('SELECT * FROM campaigns WHERE id = ?', campaignId);
+      if (!c || c.status !== 'running') return stopRun(campaignId);
+      st.debt += c.rate_per_min / 240; // 250 ms
+      pump(campaignId);
+    }, 250);
+  }
+  return state;
+}
+
+async function pump(campaignId) {
   const state = runs.get(campaignId);
-  if (!state) return;
+  if (!state || state.pumping) return;
   const campaign = q.get('SELECT * FROM campaigns WHERE id = ?', campaignId);
-  if (!campaign || campaign.status !== 'running') return stopRun(campaignId);
+  if (!campaign || campaign.status !== 'running') { stopRun(campaignId); return; }
 
-  state.debt += campaign.rate_per_min / 240; // tick = 250 ms
-  const budget = Math.min(Math.floor(state.debt), 8);
-  if (budget <= 0) return;
-  state.debt -= budget;
-
-  (async () => {
+  state.pumping = true;
+  try {
+    const budget = Math.min(Math.floor(state.debt), 30);
+    state.debt = Math.max(0, state.debt - budget);
     for (let i = 0; i < budget; i++) {
       const sent = await sendOne(campaign, state);
       if (!sent) break;
@@ -359,7 +380,26 @@ function tick(campaignId) {
       logEvent('campaign_done', { channel: campaign.channel, campaignId, meta: { sent: state.sent } });
       stopRun(campaignId);
     }
-  })();
+  } finally {
+    const st = runs.get(campaignId);
+    if (st) st.pumping = false;
+  }
+}
+
+/* Rattrapage : appelé à chaque requête. Remet en route les campagnes
+   « running » (après un redémarrage ou un cold start serverless) et crédite
+   le débit correspondant au temps écoulé, plafonné pour éviter les rafales. */
+export function catchUp() {
+  let running;
+  try { running = q.all("SELECT * FROM campaigns WHERE status = 'running'"); } catch { return; }
+  const nowMs = Date.now();
+  for (const c of running) {
+    const state = ensureState(c.id);
+    const elapsed = Math.min(Math.max(0, nowMs - state.lastTick), 15000);
+    state.lastTick = nowMs;
+    state.debt += (c.rate_per_min / 60) * (elapsed / 1000);
+    pump(c.id);
+  }
 }
 
 function stopRun(campaignId) {
@@ -398,13 +438,11 @@ export function startCampaign(campaignId) {
     if (!queued) return { ok: false, error: 'aucun_destinataire_eligible', filtered };
   }
 
-  const state = {
-    tick: null, cursor: -1, currentSenderId: null, countInRotation: 0,
-    sentPerSender: {}, sent: 0, debt: 0,
-  };
-  runs.set(campaignId, state);
   q.run("UPDATE campaigns SET status='running', started_at = COALESCE(started_at, ?) WHERE id=?", now(), campaignId);
-  state.tick = setInterval(() => tick(campaignId), 250);
+  const state = ensureState(campaignId);
+  state.lastTick = Date.now();
+  if (process.env.VERCEL === '1') state.debt += 3; // amorçage immédiat côté serverless
+  pump(campaignId);
   return { ok: true, state: 'running' };
 }
 

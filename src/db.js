@@ -2,7 +2,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const DB_PATH = resolve(process.env.DB_PATH || 'data/delivra.sqlite');
+// En serverless (Vercel) le disque projet est en lecture seule : on utilise /tmp.
+// La base y est éphémère (une instance = un état), ce qui suffit à la démo.
+const DB_PATH = resolve(process.env.DB_PATH || (process.env.VERCEL ? '/tmp/delivra.sqlite' : 'data/delivra.sqlite'));
 mkdirSync(dirname(DB_PATH), { recursive: true });
 
 export const db = new DatabaseSync(DB_PATH);

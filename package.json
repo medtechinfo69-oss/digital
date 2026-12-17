@@ -4,10 +4,15 @@
   "private": true,
   "description": "Prototype localhost : campagnes e-mail/SMS, rotation d'expediteurs, recueil de consentement horodate et KPI de deliverabilite",
   "type": "module",
-  "engines": { "node": ">=22.5" },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "node server.js",
+    "dev": "node server.js",
+    "build": "node scripts/build-web.mjs",
     "seed": "node src/seed.js --fresh",
-    "smoke": "node scripts/smoke.js"
+    "smoke": "node scripts/smoke.js",
+    "package:local": "bash scripts/package-local.sh"
   }
 }

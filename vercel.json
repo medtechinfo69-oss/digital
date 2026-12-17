@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index?__p=/api/$1" },
+    { "source": "/c/(.*)", "destination": "/api/index?__p=/c/$1" },
+    { "source": "/u/(.*)", "destination": "/api/index?__p=/u/$1" },
+    { "source": "/t/(.*)", "destination": "/api/index?__p=/t/$1" },
+    { "source": "/(.*)", "destination": "/api/index?__p=/$1" }
+  ]
+}
