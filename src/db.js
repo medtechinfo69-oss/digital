@@ -381,6 +381,42 @@ export const now = () => new Date().toISOString();
 
 /* -------------------------------- requêtes ------------------------------ */
 
+/* Insertion groupée : une seule requête pour N lignes (indispensable en
+   PostgreSQL distant, où chaque aller-retour coûte des dizaines de ms). */
+async function insertMany(table, columns, rows) {
+  if (!driver) throw new Error('base_non_initialisee');
+  if (!rows.length) return 0;
+  const width = columns.length;
+  const cols = columns.join(', ');
+  let done = 0;
+  const CHUNK = 500;
+  for (let start = 0; start < rows.length; start += CHUNK) {
+    const slice = rows.slice(start, start + CHUNK);
+    const tuples = [];
+    const params = [];
+    for (const row of slice) {
+      tuples.push(`(${Array.from({ length: width }, () => '?').join(',')})`);
+      params.push(...row);
+    }
+    const sql = `INSERT INTO ${table} (${cols}) VALUES ${tuples.join(',')}`;
+    await driver.exec(sql, params);
+    done += slice.length;
+  }
+  return done;
+}
+
+/* Repart à zéro sur les tables de démonstration, avec des identifiants
+   repartant de 1 dans les deux dialectes. Les sessions ne sont pas touchées. */
+async function resetTables(tables) {
+  if (!driver) throw new Error('base_non_initialisee');
+  if (driver.kind === SQLITE) {
+    for (const t of tables) await driver.exec(`DELETE FROM ${t}`);
+    try { driver.raw(`DELETE FROM sqlite_sequence`); } catch { /* table absente */ }
+    return;
+  }
+  await driver.raw(`TRUNCATE TABLE ${tables.join(', ')} RESTART IDENTITY CASCADE`);
+}
+
 export const q = {
   async run(sql, ...p) {
     if (!driver) throw new Error('base_non_initialisee');
@@ -390,6 +426,8 @@ export const q = {
     if (!driver) throw new Error('base_non_initialisee');
     return driver.insert(sql, p);
   },
+  insertMany,
+  resetTables,
   async get(sql, ...p) {
     if (!driver) throw new Error('base_non_initialisee');
     return driver.row(sql, p);

@@ -1,5 +1,5 @@
 // Générateur de données de démonstration (déterministe).
-import { q, initDb, now, logEvent } from './db.js';
+import { q, initDb } from './db.js';
 import { randomBytes, createHash } from 'node:crypto';
 
 let seed = 42;
@@ -18,10 +18,8 @@ const emailFor = (i) => `${slug(PRENOMS[i % PRENOMS.length])}.${slug(NOMS[i % NO
 
 export async function seedFresh() {
   await initDb();
-  for (const table of ['messages', 'consent_events', 'events', 'campaigns', 'contacts', 'senders', 'templates', 'suppression', 'alerts']) {
-    await q.run(`DELETE FROM ${table}`);
-  }
-  try { await q.run("DELETE FROM sqlite_sequence"); } catch { /* PostgreSQL : pas de séquence à réinitialiser */ }
+  await q.resetTables(['messages', 'consent_events', 'events', 'campaigns', 'contacts',
+    'senders', 'templates', 'suppression', 'alerts']);
 
   const t0 = Date.now();
   const iso = (ms) => new Date(ms).toISOString();
@@ -79,13 +77,13 @@ export async function seedFresh() {
     'v2', iso(t0 - 86400000 * 9),
   );
 
-  /* ---------- Contacts ---------- */
+  /* ---------- Contacts (insertion groupée, identifiants déterministes) ---------- */
+  const contactRows = [];
   for (let i = 0; i < 240; i++) {
     const isLead = i < 11;
     const state = isLead ? 'optin' : (i < 17 ? 'ack' : 'none');
-    await q.run(
-      `INSERT INTO contacts (email,phone,first_name,last_name,source,legal_basis,consent_state,email_optin,phone_optin,created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    contactRows.push([
+      i + 1,
       emailFor(i),
       i % 2 === 0 ? `+33612${String(100000 + i).slice(0, 6)}` : null,
       PRENOMS[i % PRENOMS.length],
@@ -96,8 +94,12 @@ export async function seedFresh() {
       state === 'optin' ? 1 : 0,
       state === 'optin' ? 1 : 0,
       iso(t0 - 86400000 * 40),
-    );
+    ]);
   }
+  await q.insertMany('contacts',
+    ['id', 'email', 'phone', 'first_name', 'last_name', 'source', 'legal_basis',
+      'consent_state', 'email_optin', 'phone_optin', 'created_at'],
+    contactRows);
 
   /* ---------- Campagne historique (terminée) ---------- */
   const past = await q.insert(
@@ -109,6 +111,17 @@ export async function seedFresh() {
   );
 
   const N = 150;
+  const messageRows = [];
+  const eventRows = [];
+  const consentRows = [];
+  const suppressions = new Map();
+  const leadIds = [];
+
+  const stamp = () => new Date().toISOString();
+  const addEvent = (type, { campaignId = null, messageId = null, contactId = null, senderId = null, meta = null, channel = 'email' } = {}) => {
+    eventRows.push([type, channel, campaignId, messageId, contactId, senderId, stamp(), meta ? JSON.stringify(meta) : null]);
+  };
+
   for (let i = 0; i < N; i++) {
     const contactId = i + 1;
     const senderId = emailSenderIds[Math.floor(i / 60) % 3];
@@ -125,59 +138,79 @@ export async function seedFresh() {
     const clicked = opened && (isLead || rnd() < 0.19);
     const lead = isLead && clicked;
     const status = bounce ? 'bounced' : (complaint ? 'complained' : 'delivered');
+    const mid = i + 1;
 
-    const mid = await q.insert(
-      `INSERT INTO messages (campaign_id,contact_id,sender_id,channel,token,status,egress_ip,sent_at,delivered_at,opened_at,open_count,clicked_at,click_count,consent_link_at,consent_at,bounced_at,bounce_type,complained_at,created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      past, contactId, senderId, 'email', msgToken, status, rnd() > 0.5 ? '51.83.44.17' : '45.148.9.212',
+    messageRows.push([
+      mid, past, contactId, senderId, 'email', msgToken, status,
+      rnd() > 0.5 ? '51.83.44.17' : '45.148.9.212',
       iso(sentAt), delivered ? iso(sentAt + 9000) : null,
       opened ? iso(sentAt + 600000) : null, opened ? 1 + Math.floor(rnd() * 2) : 0,
       clicked ? iso(sentAt + 700000) : null, clicked ? 1 : 0,
       clicked ? iso(sentAt + 720000) : null, lead ? iso(sentAt + 900000) : null,
       bounce ? iso(sentAt + 4000) : null, bounce ? 'hard' : null,
       complaint ? iso(sentAt + 1200000) : null, iso(sentAt),
-    );
+    ]);
 
-    await logEvent('sent', { channel: 'email', campaignId: past, messageId: mid, contactId, senderId });
-    if (delivered) await logEvent('delivered', { channel: 'email', campaignId: past, messageId: mid, contactId });
-    if (opened) await logEvent('open', { channel: 'email', campaignId: past, messageId: mid, contactId });
-    if (clicked) await logEvent('click', { channel: 'email', campaignId: past, messageId: mid, contactId });
-    if (bounce) await logEvent('bounce', { channel: 'email', campaignId: past, messageId: mid, contactId, meta: { type: 'hard' } });
+    addEvent('sent', { campaignId: past, messageId: mid, contactId, senderId });
+    if (delivered) addEvent('delivered', { campaignId: past, messageId: mid, contactId });
+    if (opened) addEvent('open', { campaignId: past, messageId: mid, contactId });
+    if (clicked) addEvent('click', { campaignId: past, messageId: mid, contactId });
+    if (bounce) addEvent('bounce', { campaignId: past, messageId: mid, contactId, meta: { type: 'hard' } });
     if (complaint) {
-      await logEvent('complaint', { channel: 'email', campaignId: past, messageId: mid, contactId });
-      await q.run('INSERT INTO suppression (channel,value,reason,created_at) VALUES (?,?,?,?) ON CONFLICT(channel, value) DO NOTHING', 'email', emailFor(i), 'complaint', iso(t0));
+      addEvent('complaint', { campaignId: past, messageId: mid, contactId });
+      suppressions.set(emailFor(i), 'complaint');
     }
     if (unsub) {
-      await logEvent('unsub', { channel: 'email', campaignId: past, messageId: mid, contactId });
-      await q.run('INSERT INTO suppression (channel,value,reason,created_at) VALUES (?,?,?,?) ON CONFLICT(channel, value) DO NOTHING', 'email', emailFor(i), 'unsubscribe', iso(t0));
+      addEvent('unsub', { campaignId: past, messageId: mid, contactId });
+      suppressions.set(emailFor(i), 'unsubscribe');
     }
 
     if (lead) {
       const text = "J'accepte que mes informations soient transmises et traitées par l'un de vos partenaires, et que je sois recontacté(e) par téléphone et par e-mail.";
       const ip = `91.${100 + (i % 40)}.${10 + (i % 50)}.${20 + (i % 100)}`;
-      await q.run(
-        `INSERT INTO consent_events (contact_id,message_id,token,purpose,granted,text_version,text_hash,text_excerpt,ip,user_agent,proof,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      const ua = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15';
+      const at = iso(sentAt + 900000);
+      consentRows.push([
         contactId, mid, msgToken, 'partenaire_optin', 1, 'mutuelle-v3.2',
-        createHash('sha256').update(text).digest('hex'), text, ip,
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-        JSON.stringify({ source: 'page_consentement', form_version: 'mutuelle-v3.2' }),
-        iso(sentAt + 900000),
-      );
-      await q.run(
-        `INSERT INTO consent_events (contact_id,message_id,token,purpose,granted,text_version,text_hash,text_excerpt,ip,user_agent,proof,created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        createHash('sha256').update(text).digest('hex'), text, ip, ua,
+        JSON.stringify({ source: 'page_consentement', form_version: 'mutuelle-v3.2' }), at,
+      ]);
+      consentRows.push([
         contactId, mid, msgToken, 'contexte', 1, 'contexte-v1.0',
         createHash('sha256').update('Ce message vous est adressé à titre informatif. Il ne constitue pas un démarchage commercial.').digest('hex'),
-        'Ce message vous est adressé à titre informatif.', ip,
-        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-        JSON.stringify({ source: 'page_consentement', form_version: 'contexte-v1.0' }),
-        iso(sentAt + 900000),
-      );
-      await q.run("UPDATE contacts SET consent_state='optin', email_optin=1, phone_optin=1 WHERE id=?", contactId);
-      await logEvent('consent', { channel: 'email', campaignId: past, messageId: mid, contactId, meta: { purpose: 'partenaire_optin' } });
+        'Ce message vous est adressé à titre informatif.', ip, ua,
+        JSON.stringify({ source: 'page_consentement', form_version: 'contexte-v1.0' }), at,
+      ]);
+      leadIds.push(contactId);
+      addEvent('consent', { campaignId: past, messageId: mid, contactId, meta: { purpose: 'partenaire_optin' } });
     }
   }
+
+  await q.insertMany('messages',
+    ['id', 'campaign_id', 'contact_id', 'sender_id', 'channel', 'token', 'status', 'egress_ip',
+      'sent_at', 'delivered_at', 'opened_at', 'open_count', 'clicked_at', 'click_count',
+      'consent_link_at', 'consent_at', 'bounced_at', 'bounce_type', 'complained_at', 'created_at'],
+    messageRows);
+
+  await q.insertMany('consent_events',
+    ['contact_id', 'message_id', 'token', 'purpose', 'granted', 'text_version', 'text_hash',
+      'text_excerpt', 'ip', 'user_agent', 'proof', 'created_at'],
+    consentRows);
+
+  await q.insertMany('events',
+    ['type', 'channel', 'campaign_id', 'message_id', 'contact_id', 'sender_id', 'created_at', 'meta'],
+    eventRows);
+
+  if (suppressions.size) {
+    await q.insertMany('suppression', ['channel', 'value', 'reason', 'created_at'],
+      [...suppressions].map(([value, reason]) => ['email', value, reason, iso(t0)]));
+  }
+
+  if (leadIds.length) {
+    await q.run(`UPDATE contacts SET consent_state='optin', email_optin=1, phone_optin=1
+                 WHERE id IN (${leadIds.map(() => '?').join(',')})`, ...leadIds);
+  }
+
   await q.run('UPDATE senders SET sent_today = 0');
 
   /* ---------- Campagnes prêtes à lancer ---------- */
