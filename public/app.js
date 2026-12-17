@@ -901,7 +901,8 @@ function renderAccount() {
       <div>
         <h3>Diagnostic de production</h3>
         <p class="sub" style="margin:0">Rejoue le parcours complet des neuf menus sur la base réellement configurée
-        (envoi réel, consentement, comptes, journal), puis supprime ses écritures.</p>
+        (envoi réel, consentement, comptes, journal), puis supprime ses écritures.
+        Compter 10 à 30 secondes selon la latence entre Vercel et la base.</p>
       </div>
       <button class="primary" data-act="run-selfcheck">${state.selfcheckBusy ? 'Diagnostic en cours…' : 'Lancer le diagnostic'}</button>
     </div>

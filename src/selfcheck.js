@@ -6,7 +6,7 @@
 
    Exposé par GET|POST /api/selfcheck, protégé par le jeton d'exploitation
    (CRON_SECRET) ou par une session administrateur. */
-import { q, setSetting, storageInfo } from './db.js';
+import { q, getSetting, setSetting, storageInfo } from './db.js';
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -28,6 +28,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   /* Balayage préalable : supprime les traces d'une exécution interrompue
      (fonction serverless coupée en cours de route). */
   const sweep = async () => {
+    const leftover = await getSetting('selfcheck.session', null).catch(() => null);
     await q.run("DELETE FROM events WHERE campaign_id IN (SELECT id FROM campaigns WHERE name LIKE 'Selfcheck%')");
     await q.run("DELETE FROM messages WHERE campaign_id IN (SELECT id FROM campaigns WHERE name LIKE 'Selfcheck%')");
     await q.run("DELETE FROM campaigns WHERE name LIKE 'Selfcheck%'");
@@ -39,6 +40,7 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
     await q.run("DELETE FROM templates WHERE name LIKE 'Selfcheck%'");
     await q.run("DELETE FROM sessions WHERE username LIKE 'selfcheck%'");
     await q.run("DELETE FROM users WHERE username LIKE 'selfcheck%'");
+    if (leftover) await q.run('DELETE FROM sessions WHERE id = ?', leftover);
   };
   const emailTag = `selfcheck-${Date.now().toString(36)}@example.test`;
   await sweep();
@@ -350,6 +352,9 @@ export async function runSelfCheck(invoke, { cookie = '', secret = '' } = {}) {
   await q.run('DELETE FROM events WHERE id > ? AND campaign_id IS NOT NULL AND campaign_id NOT IN (SELECT id FROM campaigns)',
     Number(startEvent?.n || 0));
   await q.run('DELETE FROM messages WHERE campaign_id NOT IN (SELECT id FROM campaigns)');
+  await q.run(`DELETE FROM events WHERE id > ? AND campaign_id IS NULL
+    AND type IN ('campaign_deleted','campaign_started','campaign_done','paused','rotate')`,
+    Number(startEvent?.n || 0));
   await sweep();
   }
 

@@ -32,9 +32,10 @@ disponible en un clic dans l'onglet Compte.
 
 ### Harnais de test (développement)
 
-`node server.js` ne sert plus qu'à faire tourner les tests automatisés en local (SQLite) :
-`npm test` lance le contrat d'interface, 27 tests de fumée et 67 tests de parcours. Ce mode n'est
-**pas** la cible d'exploitation et n'est pas utilisé en production.
+`npm test` démarre lui-même une instance isolée (base SQLite temporaire, port libre), exécute le
+contrat d'interface (34 routes / 30 actions), 27 tests de fumée et 67 tests de parcours complet,
+puis s'arrête. Rien à lancer à la main, aucun port permanent : ce harnais ne sert qu'aux tests, la
+cible d'exploitation reste Vercel.
 
 Variables utiles :
 

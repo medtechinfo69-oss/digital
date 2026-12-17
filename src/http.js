@@ -266,6 +266,8 @@ async function handleSelfCheckRoute(req, res, pathname, url) {
     const { sid, header } = await openSession({ headers: {} }, 'admin');
     temporarySid = sid;
     cookie = header.split(';')[0];
+    // mémorisé : une exécution interrompue sera nettoyée au diagnostic suivant
+    await setSetting('selfcheck.session', sid).catch(() => {});
   } else {
     const session = await currentSession(req);
     if (!session) return json(res, 401, { error: 'authentification_requise' });
@@ -296,7 +298,10 @@ async function handleSelfCheckRoute(req, res, pathname, url) {
     return json(res, 500, { ok: false, error: 'diagnostic_echoue', detail: String(err?.message || err) });
   } finally {
     selfCheckRunning = false;
-    if (temporarySid) await q.run('DELETE FROM sessions WHERE id = ?', temporarySid);
+    if (temporarySid) {
+      await q.run('DELETE FROM sessions WHERE id = ?', temporarySid);
+      await setSetting('selfcheck.session', null).catch(() => {});
+    }
   }
 }
 
