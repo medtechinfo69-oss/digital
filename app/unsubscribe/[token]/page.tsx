@@ -1,0 +1,7 @@
+import { verifyUnsubscribeToken } from "@/lib/tokens";
+import { unsubscribe } from "@/app/unsubscribe/actions";
+import { HeartPulse, ShieldCheck } from "lucide-react";
+export default async function UnsubscribePage({ params }: { params: Promise<{ token: string }> }) {
+  const { token } = await params; const claims = await verifyUnsubscribeToken(token);
+  return <main className="grid min-h-screen place-items-center bg-[#f7f9f7] px-4"><div className="w-full max-w-md rounded-2xl border border-[#e6ece7] bg-white p-7 text-center shadow-sm"><span className="mx-auto mb-4 grid h-11 w-11 place-items-center rounded-xl bg-[#155b4b] text-white"><HeartPulse size={21}/></span>{claims ? <><h1 className="text-[22px] font-semibold">Se désinscrire</h1><p className="mt-2 text-[12px] leading-5 text-[#77857d]">Confirmez pour ne plus recevoir de communications {claims.channel === "EMAIL" ? "par e-mail" : "par SMS"}. La demande sera prise en compte immédiatement.</p><form action={unsubscribe}><input type="hidden" name="token" value={token}/><button className="mt-6 h-11 w-full rounded-xl bg-[#155b4b] text-[12px] font-semibold text-white">Confirmer ma désinscription</button></form></> : <><h1 className="text-[22px] font-semibold">Lien de désinscription invalide</h1><p className="mt-2 text-[12px] text-[#77857d]">Ce lien a expiré ou est incorrect. Contactez le DPO pour toute demande.</p></>}<footer className="mt-6 flex items-center justify-center gap-1.5 text-[9px] text-[#98a49e]"><ShieldCheck size={12}/> ProspectAssur · Vos choix sont respectés</footer></div></main>;
+}

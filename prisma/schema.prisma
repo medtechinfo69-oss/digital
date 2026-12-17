@@ -1,0 +1,387 @@
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["queryCompiler"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  VIEWER
+}
+enum ContactStatus {
+  UNVERIFIED
+  OPTED_IN
+  UNSUBSCRIBED
+  COMPLAINED
+  BOUNCED
+  SMS_STOPPED
+}
+enum Channel {
+  EMAIL
+  SMS
+}
+enum CampaignStatus {
+  DRAFT
+  SCHEDULED
+  QUEUED
+  SENDING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+enum RecipientStatus {
+  QUEUED
+  SENT
+  DELIVERED
+  FAILED
+  BOUNCED
+  COMPLAINED
+  UNSUBSCRIBED
+}
+enum EventType {
+  SEND
+  DELIVERY
+  BOUNCE
+  COMPLAINT
+  OPEN
+  CLICK
+  UNSUBSCRIBE
+  STOP
+  REJECT
+}
+enum ConsentType {
+  INFORMATION
+  PROCESSING_CONTACT
+}
+enum SuppressionReason {
+  UNSUBSCRIBE
+  COMPLAINT
+  HARD_BOUNCE
+  SMS_STOP
+  MANUAL
+}
+enum AlertLevel {
+  INFO
+  WARNING
+  CRITICAL
+}
+enum ImportStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+enum SenderAuthStatus {
+  UNKNOWN
+  PENDING
+  VERIFIED
+  FAILED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         UserRole @default(VIEWER)
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  auditLogs    AuditLog[]
+  alerts       Alert[]
+  @@index([role, active])
+  @@map("users")
+}
+
+model Contact {
+  id             String        @id @default(cuid())
+  email          String?       @unique
+  phone          String?       @unique
+  firstName      String?
+  lastName       String?
+  source         String
+  legalBasis     String
+  status         ContactStatus @default(UNVERIFIED)
+  optedInAt      DateTime?
+  optInProofRef  String?
+  tags           String[]      @default([])
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  listMemberships ListMember[]
+  campaignRecipients CampaignRecipient[]
+  consentProofs  ConsentProof[]
+  suppressions   Suppression[]
+  events         Event[]
+  @@index([status, createdAt])
+  @@index([source])
+  @@map("contacts")
+}
+
+model Segment {
+  id          String     @id @default(cuid())
+  name        String     @unique
+  description String?
+  criteria    Json
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  campaigns   Campaign[]
+  @@index([createdAt])
+  @@map("segments")
+}
+
+model ContactList {
+  id          String       @id @default(cuid())
+  name        String
+  description String?
+  createdAt   DateTime     @default(now())
+  members     ListMember[]
+  campaigns   Campaign[]
+  @@unique([name])
+  @@map("contact_lists")
+}
+
+model ListMember {
+  listId    String
+  contactId String
+  addedAt   DateTime @default(now())
+  list      ContactList @relation(fields: [listId], references: [id], onDelete: Cascade)
+  contact   Contact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  @@id([listId, contactId])
+  @@index([contactId])
+  @@map("list_members")
+}
+
+model ImportBatch {
+  id             String       @id @default(cuid())
+  filename       String
+  source         String
+  legalBasis     String
+  status         ImportStatus @default(PROCESSING)
+  totalRows      Int          @default(0)
+  importedRows   Int          @default(0)
+  rejectedRows   Int          @default(0)
+  duplicateRows  Int          @default(0)
+  report         Json?
+  createdAt      DateTime     @default(now())
+  @@index([createdAt])
+  @@map("import_batches")
+}
+
+model SendingDomain {
+  id             String @id @default(cuid())
+  domain         String @unique
+  dkimStatus     SenderAuthStatus @default(UNKNOWN)
+  spfStatus      SenderAuthStatus @default(UNKNOWN)
+  dmarcStatus    SenderAuthStatus @default(UNKNOWN)
+  returnPath     String?
+  createdAt      DateTime @default(now())
+  senders        SenderIdentity[]
+  @@map("sending_domains")
+}
+
+model SenderIdentity {
+  id             String @id @default(cuid())
+  name           String
+  email          String @unique
+  dailyLimit     Int @default(200)
+  warmupEnabled  Boolean @default(true)
+  warmupStartedAt DateTime?
+  warmupBase     Int @default(200)
+  warmupMultiplier Float @default(2)
+  createdAt      DateTime @default(now())
+  domainId       String
+  active         Boolean @default(true)
+  domain         SendingDomain @relation(fields: [domainId], references: [id])
+  campaigns      Campaign[]
+  @@index([domainId, active])
+  @@map("sender_identities")
+}
+
+model EmailTemplate {
+  id          String @id @default(cuid())
+  name        String
+  subject     String
+  html        String @db.Text
+  plainText   String @db.Text
+  createdAt   DateTime @default(now())
+  campaigns   Campaign[]
+  @@map("email_templates")
+}
+
+model Campaign {
+  id             String @id @default(cuid())
+  name           String
+  channel        Channel
+  status         CampaignStatus @default(DRAFT)
+  subject        String?
+  content        String? @db.Text
+  scheduledAt    DateTime?
+  timeZone       String @default("Europe/Paris")
+  throttlePerMinute Int @default(60)
+  senderId       String?
+  templateId     String?
+  listId         String?
+  segmentId      String?
+  smsProviderId  String?
+  smsSenderId    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  sender         SenderIdentity? @relation(fields: [senderId], references: [id])
+  template       EmailTemplate? @relation(fields: [templateId], references: [id])
+  list           ContactList? @relation(fields: [listId], references: [id])
+  segment        Segment? @relation(fields: [segmentId], references: [id])
+  smsProvider    SmsProvider? @relation(fields: [smsProviderId], references: [id])
+  smsSender      SmsSender? @relation(fields: [smsSenderId], references: [id])
+  recipients     CampaignRecipient[]
+  proofs         ConsentProof[]
+  events         Event[]
+  @@index([status, scheduledAt])
+  @@index([channel, createdAt])
+  @@map("campaigns")
+}
+
+model CampaignRecipient {
+  id          String @id @default(cuid())
+  campaignId  String
+  contactId   String
+  channel     Channel
+  status      RecipientStatus @default(QUEUED)
+  providerId  String?
+  errorCode   String?
+  sentAt      DateTime?
+  updatedAt   DateTime @updatedAt
+  campaign    Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact     Contact @relation(fields: [contactId], references: [id])
+  @@unique([campaignId, contactId, channel])
+  @@index([campaignId, status])
+  @@index([contactId])
+  @@map("campaign_recipients")
+}
+
+model SmsProvider {
+  id         String @id @default(cuid())
+  name       String
+  provider   String
+  enabled    Boolean @default(false)
+  createdAt  DateTime @default(now())
+  senders    SmsSender[]
+  campaigns  Campaign[]
+  @@map("sms_providers")
+}
+
+model SmsSender {
+  id             String @id @default(cuid())
+  sender         String
+  declarationStatus SenderAuthStatus @default(UNKNOWN)
+  providerId     String
+  provider       SmsProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  campaigns      Campaign[]
+  @@map("sms_senders")
+}
+
+model ConsentTextVersion {
+  id          String @id @default(cuid())
+  version     Int @unique
+  informationText String @db.Text
+  processingText  String @db.Text
+  partnerNames String[] @default([])
+  createdAt   DateTime @default(now())
+  proofs      ConsentProof[]
+  @@map("consent_text_versions")
+}
+
+model ConsentProof {
+  id             String @id @default(cuid())
+  contactId      String
+  campaignId     String?
+  channel        Channel
+  consentType    ConsentType
+  textVersionId  String
+  textSnapshot   String @db.Text
+  occurredAt     DateTime @default(now())
+  ipAddress      String
+  userAgent      String @db.Text
+  tokenUsed      String @db.Text
+  recordHash     String @unique
+  previousHash   String?
+  contact        Contact @relation(fields: [contactId], references: [id])
+  campaign       Campaign? @relation(fields: [campaignId], references: [id])
+  textVersion    ConsentTextVersion @relation(fields: [textVersionId], references: [id])
+  @@index([contactId, occurredAt])
+  @@index([campaignId])
+  @@map("consent_proofs")
+}
+
+model Suppression {
+  id         String @id @default(cuid())
+  contactId  String?
+  email      String?
+  phone      String?
+  reason     SuppressionReason
+  details    String?
+  createdAt  DateTime @default(now())
+  contact    Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  @@index([email])
+  @@index([phone])
+  @@index([contactId])
+  @@map("suppression_list")
+}
+
+model Event {
+  id         String @id @default(cuid())
+  type       EventType
+  channel    Channel
+  campaignId String?
+  contactId  String?
+  sender     String?
+  recipientDomain String?
+  metadata   Json?
+  occurredAt DateTime @default(now())
+  campaign   Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  contact    Contact? @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  @@index([campaignId, type, occurredAt])
+  @@index([contactId, occurredAt])
+  @@index([type, occurredAt])
+  @@map("events")
+}
+
+model Alert {
+  id         String @id @default(cuid())
+  title      String
+  message    String @db.Text
+  level      AlertLevel @default(INFO)
+  readAt     DateTime?
+  createdAt  DateTime @default(now())
+  userId     String?
+  user       User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  @@index([level, readAt, createdAt])
+  @@map("alerts")
+}
+
+model RateLimitBucket {
+  key             String   @id
+  windowStartedAt DateTime @default(now())
+  count           Int      @default(0)
+  updatedAt       DateTime @updatedAt
+  @@index([windowStartedAt])
+  @@map("rate_limit_buckets")
+}
+
+model AuditLog {
+  id         String @id @default(cuid())
+  userId     String?
+  action     String
+  entity     String
+  entityId   String?
+  metadata   Json?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+  user       User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_log")
+}
